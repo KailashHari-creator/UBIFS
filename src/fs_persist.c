@@ -378,11 +378,8 @@ static int mount_view(int fd, FsContext *fs, uint64_t transaction, uint64_t file
         errno = EBADF;
         return -1;
     }
-    struct stat info;
-    if (fstat(fd, &info) == -1)
+    if (flash_validate_image(fd) == -1)
         return -1;
-    if (info.st_size != (off_t)FLASH_IMAGE_SIZE)
-        return bad_image();
     unsigned char page[FLASH_PAGE_SIZE], payload[FS_PAYLOAD_SIZE];
     Superblock sb;
     if (flash_read_page(fd, 0, page) == -1 ||
@@ -401,8 +398,12 @@ static int mount_view(int fd, FsContext *fs, uint64_t transaction, uint64_t file
         pending.allocator.state[slot] = FS_PAGE_UNAVAILABLE;
     for (size_t slot = FLASH_PAGES_PER_BLOCK;
          slot < FLASH_PAGE_COUNT - FLASH_PAGES_PER_BLOCK; slot++) {
-        if (flash_read_page(fd, slot, page) == -1)
-            return -1;
+        if (flash_read_page(fd, slot, page) == -1) {
+            if (errno != EBADMSG)
+                return -1;
+            pending.allocator.state[slot] = FS_PAGE_USED;
+            continue;
+        }
         size_t byte = 0;
         while (byte < sizeof(page) && page[byte] == 0xFF)
             byte++;

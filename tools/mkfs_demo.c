@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../include/fs_core.h"
+#include "../include/ubi.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -23,22 +24,8 @@ int main(int argc, char **argv)
         return 1;
     }
     unsigned char page[FLASH_PAGE_SIZE];
-    memset(page, 0xFF, sizeof(page));
-    for (size_t i = 0; i < FLASH_PAGE_COUNT; i++) {
-        size_t progress = 0;
-        while (progress < sizeof(page)) {
-            ssize_t result = write(fd, page + progress, sizeof(page) - progress);
-            if (result > 0)
-                progress += (size_t)result;
-            else if (result == -1 && errno == EINTR)
-                continue;
-            else {
-                if (result == 0)
-                    errno = EIO;
-                goto failure;
-            }
-        }
-    }
+    if (flash_format(fd) == -1)
+        goto failure;
     Superblock sb = {
         .magic = FS_MAGIC,
         .format_version = FORMAT_VERSION,
@@ -58,8 +45,9 @@ int main(int argc, char **argv)
         perror("Closing image");
         return 1;
     }
-    printf("Created %s: %u bytes, format %u\n",
+    printf("Created %s: %u logical bytes, %u NAND-image bytes, format %u\n",
            argv[1], (unsigned int)FLASH_IMAGE_SIZE,
+           (unsigned int)UBI_RAW_IMAGE_SIZE,
            (unsigned int)FORMAT_VERSION);
     return 0;
 failure:

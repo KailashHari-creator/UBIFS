@@ -1,12 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../include/fs_core.h"
 #include "../include/fs_store.h"
+#include "../include/ubi.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 typedef struct Record {
     PageHeader header;
@@ -72,26 +74,58 @@ static int sync_parent(const char *path)
     errno = saved;
     return result;
 }
+static int read_exact(int fd, unsigned char *data, size_t length, off_t offset)
+{
+    size_t done = 0;
+    while (done < length) {
+        ssize_t result = pread(fd, data + done, length - done, offset + (off_t)done);
+        if (result > 0)
+            done += (size_t)result;
+        else if (result == -1 && errno == EINTR)
+            continue;
+        else {
+            if (result == 0)
+                errno = EIO;
+            return -1;
+        }
+    }
+    return 0;
+}
 static int copy_image(int source, int destination)
 {
-    unsigned char page[FLASH_PAGE_SIZE];
-    for (size_t slot = 0; slot < FLASH_PAGE_COUNT; slot++) {
-        if (flash_read_page(source, slot, page) == -1 ||
-            write_exact(destination, page, sizeof(page),
-                          (off_t)(slot * FLASH_PAGE_SIZE)) == -1)
+    struct stat info;
+    if (fstat(source, &info) == -1 || ftruncate(destination, info.st_size) == -1)
+        return -1;
+    unsigned char bytes[FLASH_PAGE_SIZE];
+    for (off_t offset = 0; offset < info.st_size;) {
+        size_t length = (size_t)(info.st_size - offset);
+        if (length > sizeof(bytes))
+            length = sizeof(bytes);
+        if (read_exact(source, bytes, length, offset) == -1 ||
+            write_exact(destination, bytes, length, offset) == -1)
             return -1;
+        offset += (off_t)length;
     }
     return 0;
 }
 static int compare_images(int source, int destination)
 {
+    struct stat a_info, b_info;
+    if (fstat(source, &a_info) == -1 || fstat(destination, &b_info) == -1)
+        return -1;
+    if (a_info.st_size != b_info.st_size)
+        return fail_image();
     unsigned char a[FLASH_PAGE_SIZE], b[FLASH_PAGE_SIZE];
-    for (size_t slot = 0; slot < FLASH_PAGE_COUNT; slot++) {
-        if (flash_read_page(source, slot, a) == -1 ||
-            flash_read_page(destination, slot, b) == -1)
+    for (off_t offset = 0; offset < a_info.st_size;) {
+        size_t length = (size_t)(a_info.st_size - offset);
+        if (length > sizeof(a))
+            length = sizeof(a);
+        if (read_exact(source, a, length, offset) == -1 ||
+            read_exact(destination, b, length, offset) == -1)
             return -1;
-        if (memcmp(a, b, sizeof(a)) != 0)
+        if (memcmp(a, b, length) != 0)
             return fail_image();
+        offset += (off_t)length;
     }
     return 0;
 }
@@ -111,8 +145,12 @@ static int compact_image(int source, int destination, const FsContext *original,
     unsigned char page[FLASH_PAGE_SIZE], payload[FS_PAYLOAD_SIZE];
     for (size_t slot = FLASH_PAGES_PER_BLOCK;
          slot < FLASH_PAGE_COUNT - FLASH_PAGES_PER_BLOCK; slot++) {
-        if (flash_read_page(source, slot, page) == -1)
-            return -1;
+        if (flash_read_page(source, slot, page) == -1) {
+            if (errno != EBADMSG)
+                return -1;
+            occupied++;
+            continue;
+        }
         size_t byte = 0;
         while (byte < sizeof(page) && page[byte] == 0xFF)
             byte++;
@@ -167,7 +205,13 @@ static int compact_image(int source, int destination, const FsContext *original,
     }
     for (size_t i = 0; i < count; i++)
         mapping[records[order[i]].slot] = FLASH_PAGES_PER_BLOCK + i;
-    if (ftruncate(destination, FLASH_IMAGE_SIZE) == -1)
+    int mapped = ubi_detect(source);
+    if (mapped == -1)
+        return -1;
+    if (mapped) {
+        if (copy_image(source, destination) == -1)
+            return -1;
+    } else if (ftruncate(destination, FLASH_IMAGE_SIZE) == -1)
         return -1;
     for (size_t block = 0; block < FLASH_BLOCK_COUNT; block++)
         if (flash_erase_block(destination, block) == -1)
@@ -183,7 +227,11 @@ static int compact_image(int source, int destination, const FsContext *original,
                                   original->next_page_id,
                                   original->next_transaction_id) == -1)
             return -1;
-        if (flash_program_page(destination, slot, page) == -1)
+        size_t byte = 0;
+        while (byte < sizeof(page) && page[byte] == 0xFF)
+            byte++;
+        if (byte != sizeof(page) &&
+            flash_program_page(destination, slot, page) == -1)
             return -1;
     }
     for (size_t i = 0; i < count; i++) {

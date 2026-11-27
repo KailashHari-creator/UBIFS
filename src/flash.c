@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../include/flash.h"
+#include "../include/ubi.h"
 #include <errno.h>
 #include <unistd.h>
 #include <string.h>
@@ -17,6 +18,9 @@ int flash_read_page (int fd, size_t page_number, unsigned char* buffer)
         return -1;
     }
     off_t offset = page_number * FLASH_PAGE_SIZE;
+    int mapped = ubi_detect(fd);
+    if (mapped != 0)
+        return mapped == -1 ? -1 : ubi_read_page(fd, page_number, buffer);
     size_t progress = 0;
     while (progress < FLASH_PAGE_SIZE)
     {
@@ -40,7 +44,7 @@ int flash_read_page (int fd, size_t page_number, unsigned char* buffer)
     return 0;
 }
 
-int flash_program_page (int fd, size_t page_number, unsigned char* buffer)
+int flash_program_page (int fd, size_t page_number, const unsigned char* buffer)
 {
     if (page_number >= FLASH_PAGE_COUNT || buffer == NULL)
     {
@@ -53,6 +57,9 @@ int flash_program_page (int fd, size_t page_number, unsigned char* buffer)
         return -1;
     }
     unsigned char temp_buffer[FLASH_PAGE_SIZE];
+    int mapped = ubi_detect(fd);
+    if (mapped != 0)
+        return mapped == -1 ? -1 : ubi_program_page(fd, page_number, buffer);
     if(flash_read_page(fd, page_number, temp_buffer) == -1)
     {
         return -1;
@@ -102,6 +109,9 @@ int flash_erase_block (int fd, size_t block_number)
         return -1;
     }
     unsigned char buffer [FLASH_PAGE_SIZE];
+    int mapped = ubi_detect(fd);
+    if (mapped != 0)
+        return mapped == -1 ? -1 : ubi_erase_block(fd, block_number);
     memset(buffer, 0xFF, sizeof(buffer));
     off_t block_offset = block_number * FLASH_BLOCK_SIZE;
     for (size_t i=0; i<FLASH_PAGES_PER_BLOCK; i++)
@@ -129,4 +139,13 @@ int flash_erase_block (int fd, size_t block_number)
         }
     }
     return 0;
+}
+
+int flash_format(int fd)
+{
+    return ubi_format(fd);
+}
+int flash_validate_image(int fd)
+{
+    return ubi_validate(fd);
 }

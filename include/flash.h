@@ -41,7 +41,7 @@ int flash_read_page (int fd, size_t page_number, unsigned char* buffer);
  * 
  * @note Caller is responsible for closing the file descriptor with close()
  */
-int flash_program_page (int fd, size_t page_number, unsigned char* buffer);
+int flash_program_page (int fd, size_t page_number, const unsigned char* buffer);
 
 /**
  * @brief  Erases one Eraseblock from the flash drive
@@ -59,4 +59,6 @@ int flash_program_page (int fd, size_t page_number, unsigned char* buffer);
  */
 int flash_erase_block (int fd, size_t block_number);
 
+int flash_format(int fd);
+int flash_validate_image(int fd);
 #endif

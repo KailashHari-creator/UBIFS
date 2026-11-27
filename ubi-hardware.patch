@@ -1,0 +1,1205 @@
+diff --git a/include/flash.h b/include/flash.h
+--- a/include/flash.h
++++ b/include/flash.h
+@@ -41,7 +41,7 @@
+  * 
+  * @note Caller is responsible for closing the file descriptor with close()
+  */
+-int flash_program_page (int fd, size_t page_number, unsigned char* buffer);
++int flash_program_page (int fd, size_t page_number, const unsigned char* buffer);
+ 
+ /**
+  * @brief  Erases one Eraseblock from the flash drive
+@@ -59,4 +59,6 @@
+  */
+ int flash_erase_block (int fd, size_t block_number);
+ 
+-#endif
+\ No newline at end of file
++int flash_format(int fd);
++int flash_validate_image(int fd);
++#endif
+diff --git a/src/flash.c b/src/flash.c
+--- a/src/flash.c
++++ b/src/flash.c
+@@ -1,5 +1,6 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "../include/flash.h"
++#include "../include/ubi.h"
+ #include <errno.h>
+ #include <unistd.h>
+ #include <string.h>
+@@ -17,6 +18,9 @@
+         return -1;
+     }
+     off_t offset = page_number * FLASH_PAGE_SIZE;
++    int mapped = ubi_detect(fd);
++    if (mapped != 0)
++        return mapped == -1 ? -1 : ubi_read_page(fd, page_number, buffer);
+     size_t progress = 0;
+     while (progress < FLASH_PAGE_SIZE)
+     {
+@@ -40,7 +44,7 @@
+     return 0;
+ }
+ 
+-int flash_program_page (int fd, size_t page_number, unsigned char* buffer)
++int flash_program_page (int fd, size_t page_number, const unsigned char* buffer)
+ {
+     if (page_number >= FLASH_PAGE_COUNT || buffer == NULL)
+     {
+@@ -53,6 +57,9 @@
+         return -1;
+     }
+     unsigned char temp_buffer[FLASH_PAGE_SIZE];
++    int mapped = ubi_detect(fd);
++    if (mapped != 0)
++        return mapped == -1 ? -1 : ubi_program_page(fd, page_number, buffer);
+     if(flash_read_page(fd, page_number, temp_buffer) == -1)
+     {
+         return -1;
+@@ -102,6 +109,9 @@
+         return -1;
+     }
+     unsigned char buffer [FLASH_PAGE_SIZE];
++    int mapped = ubi_detect(fd);
++    if (mapped != 0)
++        return mapped == -1 ? -1 : ubi_erase_block(fd, block_number);
+     memset(buffer, 0xFF, sizeof(buffer));
+     off_t block_offset = block_number * FLASH_BLOCK_SIZE;
+     for (size_t i=0; i<FLASH_PAGES_PER_BLOCK; i++)
+@@ -129,4 +139,13 @@
+         }
+     }
+     return 0;
+-}
+\ No newline at end of file
++}
++
++int flash_format(int fd)
++{
++    return ubi_format(fd);
++}
++int flash_validate_image(int fd)
++{
++    return ubi_validate(fd);
++}
+diff --git a/src/fs_persist.c b/src/fs_persist.c
+--- a/src/fs_persist.c
++++ b/src/fs_persist.c
+@@ -378,11 +378,8 @@
+         errno = EBADF;
+         return -1;
+     }
+-    struct stat info;
+-    if (fstat(fd, &info) == -1)
+-        return -1;
+-    if (info.st_size != (off_t)FLASH_IMAGE_SIZE)
+-        return bad_image();
++    if (flash_validate_image(fd) == -1)
++        return -1;
+     unsigned char page[FLASH_PAGE_SIZE], payload[FS_PAYLOAD_SIZE];
+     Superblock sb;
+     if (flash_read_page(fd, 0, page) == -1 ||
+@@ -401,8 +398,12 @@
+         pending.allocator.state[slot] = FS_PAGE_UNAVAILABLE;
+     for (size_t slot = FLASH_PAGES_PER_BLOCK;
+          slot < FLASH_PAGE_COUNT - FLASH_PAGES_PER_BLOCK; slot++) {
+-        if (flash_read_page(fd, slot, page) == -1)
+-            return -1;
++        if (flash_read_page(fd, slot, page) == -1) {
++            if (errno != EBADMSG)
++                return -1;
++            pending.allocator.state[slot] = FS_PAGE_USED;
++            continue;
++        }
+         size_t byte = 0;
+         while (byte < sizeof(page) && page[byte] == 0xFF)
+             byte++;
+@@ -690,4 +691,4 @@
+         pending.snapshots[pending.snapshot_count++] = snapshot;
+     return finish_pending(fs, &pending, result, fs->next_page_id,
+                            fs->next_transaction_id);
+-}
+\ No newline at end of file
++}
+diff --git a/tools/mkfs_demo.c b/tools/mkfs_demo.c
+--- a/tools/mkfs_demo.c
++++ b/tools/mkfs_demo.c
+@@ -1,5 +1,6 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "../include/fs_core.h"
++#include "../include/ubi.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -23,22 +24,8 @@
+         return 1;
+     }
+     unsigned char page[FLASH_PAGE_SIZE];
+-    memset(page, 0xFF, sizeof(page));
+-    for (size_t i = 0; i < FLASH_PAGE_COUNT; i++) {
+-        size_t progress = 0;
+-        while (progress < sizeof(page)) {
+-            ssize_t result = write(fd, page + progress, sizeof(page) - progress);
+-            if (result > 0)
+-                progress += (size_t)result;
+-            else if (result == -1 && errno == EINTR)
+-                continue;
+-            else {
+-                if (result == 0)
+-                    errno = EIO;
+-                goto failure;
+-            }
+-        }
+-    }
++    if (flash_format(fd) == -1)
++        goto failure;
+     Superblock sb = {
+         .magic = FS_MAGIC,
+         .format_version = FORMAT_VERSION,
+@@ -58,8 +45,9 @@
+         perror("Closing image");
+         return 1;
+     }
+-    printf("Created %s: %u bytes, format %u\n",
++    printf("Created %s: %u logical bytes, %u NAND-image bytes, format %u\n",
+            argv[1], (unsigned int)FLASH_IMAGE_SIZE,
++           (unsigned int)UBI_RAW_IMAGE_SIZE,
+            (unsigned int)FORMAT_VERSION);
+     return 0;
+ failure:
+@@ -67,4 +55,4 @@
+     close(fd);
+     unlink(argv[1]);
+     return 1;
+-}
+\ No newline at end of file
++}
+diff --git a/tools/fs_maint.c b/tools/fs_maint.c
+--- a/tools/fs_maint.c
++++ b/tools/fs_maint.c
+@@ -1,12 +1,14 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "../include/fs_core.h"
+ #include "../include/fs_store.h"
++#include "../include/ubi.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/file.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ typedef struct Record {
+     PageHeader header;
+@@ -72,26 +74,58 @@
+     errno = saved;
+     return result;
+ }
++static int read_exact(int fd, unsigned char *data, size_t length, off_t offset)
++{
++    size_t done = 0;
++    while (done < length) {
++        ssize_t result = pread(fd, data + done, length - done, offset + (off_t)done);
++        if (result > 0)
++            done += (size_t)result;
++        else if (result == -1 && errno == EINTR)
++            continue;
++        else {
++            if (result == 0)
++                errno = EIO;
++            return -1;
++        }
++    }
++    return 0;
++}
+ static int copy_image(int source, int destination)
+ {
+-    unsigned char page[FLASH_PAGE_SIZE];
+-    for (size_t slot = 0; slot < FLASH_PAGE_COUNT; slot++) {
+-        if (flash_read_page(source, slot, page) == -1 ||
+-            write_exact(destination, page, sizeof(page),
+-                          (off_t)(slot * FLASH_PAGE_SIZE)) == -1)
+-            return -1;
++    struct stat info;
++    if (fstat(source, &info) == -1 || ftruncate(destination, info.st_size) == -1)
++        return -1;
++    unsigned char bytes[FLASH_PAGE_SIZE];
++    for (off_t offset = 0; offset < info.st_size;) {
++        size_t length = (size_t)(info.st_size - offset);
++        if (length > sizeof(bytes))
++            length = sizeof(bytes);
++        if (read_exact(source, bytes, length, offset) == -1 ||
++            write_exact(destination, bytes, length, offset) == -1)
++            return -1;
++        offset += (off_t)length;
+     }
+     return 0;
+ }
+ static int compare_images(int source, int destination)
+ {
++    struct stat a_info, b_info;
++    if (fstat(source, &a_info) == -1 || fstat(destination, &b_info) == -1)
++        return -1;
++    if (a_info.st_size != b_info.st_size)
++        return fail_image();
+     unsigned char a[FLASH_PAGE_SIZE], b[FLASH_PAGE_SIZE];
+-    for (size_t slot = 0; slot < FLASH_PAGE_COUNT; slot++) {
+-        if (flash_read_page(source, slot, a) == -1 ||
+-            flash_read_page(destination, slot, b) == -1)
+-            return -1;
+-        if (memcmp(a, b, sizeof(a)) != 0)
++    for (off_t offset = 0; offset < a_info.st_size;) {
++        size_t length = (size_t)(a_info.st_size - offset);
++        if (length > sizeof(a))
++            length = sizeof(a);
++        if (read_exact(source, a, length, offset) == -1 ||
++            read_exact(destination, b, length, offset) == -1)
++            return -1;
++        if (memcmp(a, b, length) != 0)
+             return fail_image();
++        offset += (off_t)length;
+     }
+     return 0;
+ }
+@@ -111,8 +145,12 @@
+     unsigned char page[FLASH_PAGE_SIZE], payload[FS_PAYLOAD_SIZE];
+     for (size_t slot = FLASH_PAGES_PER_BLOCK;
+          slot < FLASH_PAGE_COUNT - FLASH_PAGES_PER_BLOCK; slot++) {
+-        if (flash_read_page(source, slot, page) == -1)
+-            return -1;
++        if (flash_read_page(source, slot, page) == -1) {
++            if (errno != EBADMSG)
++                return -1;
++            occupied++;
++            continue;
++        }
+         size_t byte = 0;
+         while (byte < sizeof(page) && page[byte] == 0xFF)
+             byte++;
+@@ -167,7 +205,13 @@
+     }
+     for (size_t i = 0; i < count; i++)
+         mapping[records[order[i]].slot] = FLASH_PAGES_PER_BLOCK + i;
+-    if (ftruncate(destination, FLASH_IMAGE_SIZE) == -1)
++    int mapped = ubi_detect(source);
++    if (mapped == -1)
++        return -1;
++    if (mapped) {
++        if (copy_image(source, destination) == -1)
++            return -1;
++    } else if (ftruncate(destination, FLASH_IMAGE_SIZE) == -1)
+         return -1;
+     for (size_t block = 0; block < FLASH_BLOCK_COUNT; block++)
+         if (flash_erase_block(destination, block) == -1)
+@@ -183,7 +227,11 @@
+                                   original->next_page_id,
+                                   original->next_transaction_id) == -1)
+             return -1;
+-        if (flash_program_page(destination, slot, page) == -1)
++        size_t byte = 0;
++        while (byte < sizeof(page) && page[byte] == 0xFF)
++            byte++;
++        if (byte != sizeof(page) &&
++            flash_program_page(destination, slot, page) == -1)
+             return -1;
+     }
+     for (size_t i = 0; i < count; i++) {
+@@ -316,4 +364,4 @@
+     if (close(source) == -1)
+         result = 1;
+     return result;
+-}
+\ No newline at end of file
++}
+diff --git a/include/ubi.h b/include/ubi.h
+new file mode 100644
+--- /dev/null
++++ b/include/ubi.h
+@@ -0,0 +1,34 @@
++#ifndef PROJECT_UBI_H
++#define PROJECT_UBI_H
++#include "flash.h"
++#include <stdint.h>
++#define UBI_SPARE_BLOCKS 4
++#define UBI_META_BLOCKS 2
++#define UBI_PEB_COUNT (FLASH_BLOCK_COUNT + UBI_SPARE_BLOCKS + UBI_META_BLOCKS)
++#define UBI_OOB_SIZE 32
++#define UBI_RAW_PAGE_SIZE (FLASH_PAGE_SIZE + UBI_OOB_SIZE)
++#define UBI_RAW_BLOCK_SIZE (UBI_RAW_PAGE_SIZE * FLASH_PAGES_PER_BLOCK)
++#define UBI_RAW_IMAGE_SIZE (UBI_PEB_COUNT * UBI_RAW_BLOCK_SIZE)
++#define UBI_ERASE_LIMIT UINT64_C(10000)
++typedef struct UbiInfo {
++    uint64_t generation;
++    uint64_t erase_count[UBI_PEB_COUNT];
++    uint32_t mapping[FLASH_BLOCK_COUNT];
++    uint32_t bad_mask;
++} UbiInfo;
++typedef struct UbiStats {
++    uint64_t page_reads, page_programs, block_erases;
++    uint64_t corrected_chunks, uncorrectable_reads;
++} UbiStats;
++int ubi_format(int fd);
++int ubi_detect(int fd);
++int ubi_validate(int fd);
++int ubi_read_page(int fd, size_t page, unsigned char *buffer);
++int ubi_program_page(int fd, size_t page, const unsigned char *buffer);
++int ubi_erase_block(int fd, size_t block);
++int ubi_mark_bad(int fd, size_t peb);
++int ubi_scrub(int fd, size_t block);
++int ubi_flip_bit(int fd, size_t peb, size_t page, size_t byte, unsigned int bit);
++int ubi_get_info(int fd, UbiInfo *info);
++void ubi_get_stats(UbiStats *stats);
++#endif
+diff --git a/src/ubi.c b/src/ubi.c
+new file mode 100644
+--- /dev/null
++++ b/src/ubi.c
+@@ -0,0 +1,626 @@
++#define _POSIX_C_SOURCE 200809L
++#include "../include/ubi.h"
++#include <errno.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#define UBI_MAGIC UINT32_C(0x55424931)
++#define ECC_MAGIC UINT32_C(0x45434331)
++#define META_CRC (FLASH_PAGE_SIZE - 4)
++#define CACHE_SIZE 8
++typedef struct Cache {
++    int valid;
++    dev_t device;
++    ino_t inode;
++    UbiInfo state;
++    size_t meta_page;
++} Cache;
++static Cache caches[CACHE_SIZE];
++static unsigned int replacement;
++static UbiStats stats;
++static uint32_t get32(const unsigned char *p)
++{
++    uint32_t value = 0;
++    for (unsigned int i = 0; i < 4; i++)
++        value |= (uint32_t)p[i] << (8 * i);
++    return value;
++}
++static uint64_t get64(const unsigned char *p)
++{
++    uint64_t value = 0;
++    for (unsigned int i = 0; i < 8; i++)
++        value |= (uint64_t)p[i] << (8 * i);
++    return value;
++}
++static void put32(unsigned char *p, uint32_t value)
++{
++    for (unsigned int i = 0; i < 4; i++)
++        p[i] = (unsigned char)(value >> (8 * i));
++}
++static void put64(unsigned char *p, uint64_t value)
++{
++    for (unsigned int i = 0; i < 8; i++)
++        p[i] = (unsigned char)(value >> (8 * i));
++}
++static uint32_t checksum(const unsigned char *p, size_t length)
++{
++    uint32_t value = UINT32_MAX;
++    for (size_t i = 0; i < length; i++) {
++        value ^= p[i];
++        for (unsigned int bit = 0; bit < 8; bit++)
++            value = (value >> 1) ^ ((value & 1) ? UINT32_C(0xEDB88320) : 0);
++    }
++    return value ^ UINT32_MAX;
++}
++static int transfer(int fd, unsigned char *p, size_t length, off_t offset, int writing)
++{
++    size_t done = 0;
++    while (done < length) {
++        ssize_t result = writing ?
++            pwrite(fd, p + done, length - done, offset + (off_t)done) :
++            pread(fd, p + done, length - done, offset + (off_t)done);
++        if (result > 0)
++            done += (size_t)result;
++        else if (result == -1 && errno == EINTR)
++            continue;
++        else {
++            if (result == 0)
++                errno = EIO;
++            return -1;
++        }
++    }
++    return 0;
++}
++static int synchronize(int fd)
++{
++    int result;
++    do {
++        result = fsync(fd);
++    } while (result == -1 && errno == EINTR);
++    return result;
++}
++static unsigned int parity(unsigned int value)
++{
++    unsigned int result = 0;
++    while (value != 0) {
++        result ^= value & 1;
++        value >>= 1;
++    }
++    return result;
++}
++static unsigned int ecc(const unsigned char *p)
++{
++    unsigned int syndrome = 0, overall = 0, position = 1;
++    for (unsigned int bit = 0; bit < 4096; bit++) {
++        while ((position & (position - 1)) == 0)
++            position++;
++        if ((p[bit / 8] >> (bit % 8)) & 1) {
++            syndrome ^= position;
++            overall ^= 1;
++        }
++        position++;
++    }
++    return syndrome | ((overall ^ parity(syndrome)) << 13);
++}
++static int correct(unsigned char *p, unsigned int stored)
++{
++    if (stored & 0xC000U)
++        return -1;
++    unsigned int calculated = ecc(p);
++    unsigned int syndrome = (stored ^ calculated) & 0x1FFFU;
++    unsigned int data_parity = ((calculated >> 13) & 1) ^ parity(calculated & 0x1FFFU);
++    unsigned int overall = data_parity ^ parity(stored & 0x1FFFU) ^ ((stored >> 13) & 1);
++    if (syndrome == 0 && overall == 0)
++        return 0;
++    if (overall == 0)
++        return -1;
++    if (syndrome == 0 || (syndrome & (syndrome - 1)) == 0)
++        return 1;
++    unsigned int position = 1;
++    for (unsigned int bit = 0; bit < 4096; bit++) {
++        while ((position & (position - 1)) == 0)
++            position++;
++        if (position == syndrome) {
++            p[bit / 8] ^= (unsigned char)(1U << (bit % 8));
++            return 1;
++        }
++        position++;
++    }
++    return -1;
++}
++static off_t page_offset(size_t physical_page)
++{
++    return (off_t)(physical_page * UBI_RAW_PAGE_SIZE);
++}
++static int physical_bad(int fd, size_t peb)
++{
++    unsigned char marker;
++    off_t offset = page_offset(peb * FLASH_PAGES_PER_BLOCK) +
++                   FLASH_PAGE_SIZE + UBI_OOB_SIZE - 1;
++    if (transfer(fd, &marker, 1, offset, 0) == -1)
++        return -1;
++    return marker != 0xFF;
++}
++static int raw_read(int fd, size_t physical_page, unsigned char *data, int *programmed)
++{
++    unsigned char raw[UBI_RAW_PAGE_SIZE];
++    if (transfer(fd, raw, sizeof(raw), page_offset(physical_page), 0) == -1)
++        return -1;
++    stats.page_reads++;
++    size_t i = 0;
++    while (i < sizeof(raw) && raw[i] == 0xFF)
++        i++;
++    *programmed = i != sizeof(raw);
++    memcpy(data, raw, FLASH_PAGE_SIZE);
++    if (!*programmed)
++        return 0;
++    if (get32(raw + FLASH_PAGE_SIZE) != ECC_MAGIC ||
++        raw[FLASH_PAGE_SIZE + 4] != 0xA5) {
++        errno = EBADMSG;
++        stats.uncorrectable_reads++;
++        return -1;
++    }
++    for (size_t chunk = 0; chunk < FLASH_PAGE_SIZE / 512; chunk++) {
++        const unsigned char *p = raw + FLASH_PAGE_SIZE + 8 + 2 * chunk;
++        int result = correct(data + chunk * 512, p[0] | (unsigned int)p[1] << 8);
++        if (result == -1) {
++            errno = EBADMSG;
++            stats.uncorrectable_reads++;
++            return -1;
++        }
++        stats.corrected_chunks += (unsigned int)result;
++    }
++    return 0;
++}
++static int raw_program(int fd, size_t physical_page, const unsigned char *data)
++{
++    int bad = physical_bad(fd, physical_page / FLASH_PAGES_PER_BLOCK);
++    if (bad != 0) {
++        if (bad > 0)
++            errno = EIO;
++        return -1;
++    }
++    unsigned char raw[UBI_RAW_PAGE_SIZE];
++    if (transfer(fd, raw, sizeof(raw), page_offset(physical_page), 0) == -1)
++        return -1;
++    for (size_t i = 0; i < sizeof(raw); i++)
++        if (raw[i] != 0xFF) {
++            errno = EBUSY;
++            return -1;
++        }
++    memset(raw, 0xFF, sizeof(raw));
++    memcpy(raw, data, FLASH_PAGE_SIZE);
++    put32(raw + FLASH_PAGE_SIZE, ECC_MAGIC);
++    raw[FLASH_PAGE_SIZE + 4] = 0xA5;
++    for (size_t chunk = 0; chunk < FLASH_PAGE_SIZE / 512; chunk++) {
++        unsigned int value = ecc(data + chunk * 512);
++        raw[FLASH_PAGE_SIZE + 8 + 2 * chunk] = (unsigned char)value;
++        raw[FLASH_PAGE_SIZE + 9 + 2 * chunk] = (unsigned char)(value >> 8);
++    }
++    if (transfer(fd, raw, sizeof(raw), page_offset(physical_page), 1) == -1)
++        return -1;
++    stats.page_programs++;
++    return 0;
++}
++static int raw_erase(int fd, size_t peb)
++{
++    int bad = physical_bad(fd, peb);
++    if (bad != 0) {
++        if (bad > 0)
++            errno = EIO;
++        return -1;
++    }
++    unsigned char raw[UBI_RAW_PAGE_SIZE];
++    memset(raw, 0xFF, sizeof(raw));
++    for (size_t i = 0; i < FLASH_PAGES_PER_BLOCK; i++)
++        if (transfer(fd, raw, sizeof(raw),
++                      page_offset(peb * FLASH_PAGES_PER_BLOCK + i), 1) == -1)
++            return -1;
++    stats.block_erases++;
++    return 0;
++}
++static int mark_physical_bad(int fd, size_t peb)
++{
++    unsigned char zero = 0;
++    off_t offset = page_offset(peb * FLASH_PAGES_PER_BLOCK) +
++                   FLASH_PAGE_SIZE + UBI_OOB_SIZE - 1;
++    return transfer(fd, &zero, 1, offset, 1);
++}
++static int decode_state(const unsigned char *p, UbiInfo *state)
++{
++    if (get32(p) != UBI_MAGIC || get32(p + 4) != 1 ||
++        get32(p + 16) != FLASH_BLOCK_COUNT || get32(p + 20) != UBI_PEB_COUNT ||
++        get32(p + 24) != FLASH_PAGES_PER_BLOCK ||
++        get32(p + 28) != FLASH_PAGE_SIZE || get32(p + 32) != UBI_OOB_SIZE ||
++        get32(p + META_CRC) != checksum(p, META_CRC))
++        return -1;
++    *state = (UbiInfo){0};
++    state->generation = get64(p + 8);
++    state->bad_mask = get32(p + 36);
++    if (state->generation == 0 || (state->bad_mask & 3U) != 0 ||
++        state->bad_mask >> UBI_PEB_COUNT)
++        return -1;
++    uint32_t used = 3;
++    for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++) {
++        uint32_t peb = get32(p + 40 + i * 4);
++        if (peb < UBI_META_BLOCKS || peb >= UBI_PEB_COUNT ||
++            (used & (UINT32_C(1) << peb)) ||
++            (state->bad_mask & (UINT32_C(1) << peb)))
++            return -1;
++        state->mapping[i] = peb;
++        used |= UINT32_C(1) << peb;
++    }
++    for (size_t i = 0; i < UBI_PEB_COUNT; i++)
++        state->erase_count[i] = get64(p + 40 + FLASH_BLOCK_COUNT * 4 + i * 8);
++    return 0;
++}
++static void encode_state(unsigned char *p, const UbiInfo *state)
++{
++    memset(p, 0xFF, FLASH_PAGE_SIZE);
++    put32(p, UBI_MAGIC);
++    put32(p + 4, 1);
++    put64(p + 8, state->generation);
++    put32(p + 16, FLASH_BLOCK_COUNT);
++    put32(p + 20, UBI_PEB_COUNT);
++    put32(p + 24, FLASH_PAGES_PER_BLOCK);
++    put32(p + 28, FLASH_PAGE_SIZE);
++    put32(p + 32, UBI_OOB_SIZE);
++    put32(p + 36, state->bad_mask);
++    for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++)
++        put32(p + 40 + i * 4, state->mapping[i]);
++    for (size_t i = 0; i < UBI_PEB_COUNT; i++)
++        put64(p + 40 + FLASH_BLOCK_COUNT * 4 + i * 8, state->erase_count[i]);
++    put32(p + META_CRC, checksum(p, META_CRC));
++}
++static Cache *attach(int fd, int force)
++{
++    struct stat info;
++    if (fstat(fd, &info) == -1)
++        return NULL;
++    if (info.st_size != (off_t)UBI_RAW_IMAGE_SIZE) {
++        errno = EINVAL;
++        return NULL;
++    }
++    Cache *cache = NULL;
++    for (size_t i = 0; i < CACHE_SIZE; i++)
++        if (caches[i].valid && caches[i].device == info.st_dev &&
++            caches[i].inode == info.st_ino) {
++            cache = &caches[i];
++            if (!force)
++                return cache;
++            break;
++        }
++    UbiInfo best = {0};
++    size_t location = SIZE_MAX;
++    unsigned char data[FLASH_PAGE_SIZE];
++    for (size_t page = 0; page < UBI_META_BLOCKS * FLASH_PAGES_PER_BLOCK; page++) {
++        int programmed;
++        UbiInfo candidate;
++        if (raw_read(fd, page, data, &programmed) == 0 && programmed &&
++            decode_state(data, &candidate) == 0 &&
++            candidate.generation > best.generation) {
++            best = candidate;
++            location = page;
++        }
++    }
++    if (location == SIZE_MAX) {
++        errno = EIO;
++        return NULL;
++    }
++    for (size_t peb = UBI_META_BLOCKS; peb < UBI_PEB_COUNT; peb++) {
++        int bad = physical_bad(fd, peb);
++        if (bad == -1)
++            return NULL;
++        if (bad)
++            best.bad_mask |= UINT32_C(1) << peb;
++    }
++    for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++)
++        if (best.bad_mask & (UINT32_C(1) << best.mapping[i])) {
++            errno = EIO;
++            return NULL;
++        }
++    if (cache == NULL)
++        cache = &caches[replacement++ % CACHE_SIZE];
++    *cache = (Cache){.valid = 1, .device = info.st_dev, .inode = info.st_ino,
++                     .state = best, .meta_page = location};
++    return cache;
++}
++static int publish(int fd, Cache *cache, UbiInfo *pending)
++{
++    if (pending->generation == UINT64_MAX) {
++        errno = EOVERFLOW;
++        return -1;
++    }
++    size_t bank = cache->meta_page == SIZE_MAX ? 0 :
++                  cache->meta_page / FLASH_PAGES_PER_BLOCK;
++    size_t page = cache->meta_page == SIZE_MAX ? 0 : cache->meta_page + 1;
++    unsigned char raw[UBI_RAW_PAGE_SIZE];
++    while (page < (bank + 1) * FLASH_PAGES_PER_BLOCK) {
++        if (transfer(fd, raw, sizeof(raw), page_offset(page), 0) == -1)
++            return -1;
++        size_t i = 0;
++        while (i < sizeof(raw) && raw[i] == 0xFF)
++            i++;
++        if (i == sizeof(raw))
++            break;
++        page++;
++    }
++    if (page == (bank + 1) * FLASH_PAGES_PER_BLOCK) {
++        bank ^= 1;
++        if (pending->erase_count[bank] == UINT64_MAX) {
++            errno = EOVERFLOW;
++            return -1;
++        }
++        if (raw_erase(fd, bank) == -1)
++            return -1;
++        pending->erase_count[bank]++;
++        page = bank * FLASH_PAGES_PER_BLOCK;
++    }
++    pending->generation++;
++    unsigned char data[FLASH_PAGE_SIZE];
++    encode_state(data, pending);
++    if (raw_program(fd, page, data) == -1 || synchronize(fd) == -1)
++        return -1;
++    cache->state = *pending;
++    cache->meta_page = page;
++    return 0;
++}
++static int spare(int fd, UbiInfo *state, int highest)
++{
++    uint32_t used = state->bad_mask | 3U;
++    for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++)
++        used |= UINT32_C(1) << state->mapping[i];
++    int selected = -1;
++    for (size_t peb = UBI_META_BLOCKS; peb < UBI_PEB_COUNT; peb++) {
++        if (used & (UINT32_C(1) << peb))
++            continue;
++        int bad = physical_bad(fd, peb);
++        if (bad == -1)
++            return -1;
++        if (bad || state->erase_count[peb] >= UBI_ERASE_LIMIT) {
++            state->bad_mask |= UINT32_C(1) << peb;
++            if (mark_physical_bad(fd, peb) == -1)
++                return -1;
++            continue;
++        }
++        if (selected == -1 ||
++            (highest ? state->erase_count[peb] > state->erase_count[selected] :
++                       state->erase_count[peb] < state->erase_count[selected]))
++            selected = (int)peb;
++    }
++    if (selected == -1)
++        errno = ENOSPC;
++    return selected;
++}
++static int move_block(int fd, Cache *cache, size_t logical, int retiring,
++                       int blank, size_t replace_page, const unsigned char *replacement_data,
++                       int destination)
++{
++    UbiInfo pending = cache->state;
++    uint32_t old = pending.mapping[logical];
++    if (destination < 0)
++        destination = spare(fd, &pending, 0);
++    if (destination < 0)
++        return -1;
++    if (raw_erase(fd, (size_t)destination) == -1)
++        return -1;
++    pending.erase_count[destination]++;
++    unsigned char data[FLASH_PAGE_SIZE];
++    if (!blank) {
++        for (size_t page = 0; page < FLASH_PAGES_PER_BLOCK; page++) {
++            if (replacement_data != NULL && page == replace_page) {
++                if (raw_program(fd, (size_t)destination * FLASH_PAGES_PER_BLOCK + page,
++                                  replacement_data) == -1)
++                    return -1;
++                continue;
++            }
++            int programmed;
++            if (raw_read(fd, old * FLASH_PAGES_PER_BLOCK + page,
++                           data, &programmed) == -1) {
++                if (errno != EBADMSG)
++                    return -1;
++                unsigned char damaged[UBI_RAW_PAGE_SIZE];
++                if (transfer(fd, damaged, sizeof(damaged),
++                              page_offset(old * FLASH_PAGES_PER_BLOCK + page), 0) == -1)
++                    return -1;
++                if (page == 0)
++                    damaged[UBI_RAW_PAGE_SIZE - 1] = 0xFF;
++                if (transfer(fd, damaged, sizeof(damaged),
++                              page_offset((size_t)destination * FLASH_PAGES_PER_BLOCK + page),
++                              1) == -1)
++                    return -1;
++                stats.page_programs++;
++                continue;
++            }
++            if (programmed &&
++                raw_program(fd, (size_t)destination * FLASH_PAGES_PER_BLOCK + page,
++                              data) == -1)
++                return -1;
++        }
++    }
++    pending.mapping[logical] = (uint32_t)destination;
++    if (retiring)
++        pending.bad_mask |= UINT32_C(1) << old;
++    if (synchronize(fd) == -1 || publish(fd, cache, &pending) == -1)
++        return -1;
++    if (retiring && mark_physical_bad(fd, old) == -1)
++        return -1;
++    return synchronize(fd);
++}
++static int static_level(int fd, Cache *cache)
++{
++    UbiInfo pending = cache->state;
++    int free_peb = spare(fd, &pending, 1);
++    if (free_peb < 0)
++        return errno == ENOSPC ? 0 : -1;
++    size_t cold = 0;
++    for (size_t i = 1; i < FLASH_BLOCK_COUNT; i++)
++        if (pending.erase_count[pending.mapping[i]] <
++            pending.erase_count[pending.mapping[cold]])
++            cold = i;
++    uint64_t cold_count = pending.erase_count[pending.mapping[cold]];
++    if (pending.erase_count[free_peb] <= cold_count ||
++        pending.erase_count[free_peb] - cold_count < 4)
++        return 0;
++    return move_block(fd, cache, cold, 0, 0, 0, NULL, free_peb);
++}
++int ubi_detect(int fd)
++{
++    struct stat info;
++    if (fstat(fd, &info) == -1)
++        return -1;
++    if (info.st_size == (off_t)FLASH_IMAGE_SIZE)
++        return 0;
++    return attach(fd, 0) != NULL ? 1 : -1;
++}
++int ubi_validate(int fd)
++{
++    struct stat info;
++    if (fstat(fd, &info) == -1)
++        return -1;
++    if (info.st_size == (off_t)FLASH_IMAGE_SIZE)
++        return 0;
++    return attach(fd, 1) != NULL ? 0 : -1;
++}
++int ubi_format(int fd)
++{
++    struct stat original;
++    if (fstat(fd, &original) == -1)
++        return -1;
++    if (original.st_size != 0) {
++        errno = EEXIST;
++        return -1;
++    }
++    if (ftruncate(fd, UBI_RAW_IMAGE_SIZE) == -1)
++        return -1;
++    unsigned char raw[UBI_RAW_PAGE_SIZE];
++    memset(raw, 0xFF, sizeof(raw));
++    for (size_t page = 0; page < UBI_PEB_COUNT * FLASH_PAGES_PER_BLOCK; page++)
++        if (transfer(fd, raw, sizeof(raw), page_offset(page), 1) == -1)
++            return -1;
++    struct stat info;
++    if (fstat(fd, &info) == -1)
++        return -1;
++    Cache *cache = NULL;
++    for (size_t i = 0; i < CACHE_SIZE; i++)
++        if (caches[i].valid && caches[i].device == info.st_dev &&
++            caches[i].inode == info.st_ino)
++            cache = &caches[i];
++    if (cache == NULL)
++        cache = &caches[replacement++ % CACHE_SIZE];
++    *cache = (Cache){.valid = 1, .device = info.st_dev, .inode = info.st_ino,
++                     .meta_page = SIZE_MAX};
++    UbiInfo state = {0};
++    for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++)
++        state.mapping[i] = UBI_META_BLOCKS + (uint32_t)i;
++    for (size_t i = 0; i < UBI_PEB_COUNT; i++)
++        state.erase_count[i] = 1;
++    return publish(fd, cache, &state);
++}
++int ubi_read_page(int fd, size_t page, unsigned char *buffer)
++{
++    if (page >= FLASH_PAGE_COUNT || buffer == NULL) {
++        errno = EINVAL;
++        return -1;
++    }
++    Cache *cache = attach(fd, 0);
++    if (cache == NULL)
++        return -1;
++    size_t physical = cache->state.mapping[page / FLASH_PAGES_PER_BLOCK] *
++                      FLASH_PAGES_PER_BLOCK + page % FLASH_PAGES_PER_BLOCK;
++    int programmed;
++    return raw_read(fd, physical, buffer, &programmed);
++}
++int ubi_program_page(int fd, size_t page, const unsigned char *buffer)
++{
++    if (page >= FLASH_PAGE_COUNT || buffer == NULL) {
++        errno = EINVAL;
++        return -1;
++    }
++    Cache *cache = attach(fd, 0);
++    if (cache == NULL)
++        return -1;
++    size_t logical = page / FLASH_PAGES_PER_BLOCK;
++    size_t within = page % FLASH_PAGES_PER_BLOCK;
++    size_t physical = cache->state.mapping[logical] * FLASH_PAGES_PER_BLOCK + within;
++    if (raw_program(fd, physical, buffer) == 0)
++        return 0;
++    if (errno == EBUSY || errno == EBADF || errno == EACCES)
++        return -1;
++    return move_block(fd, cache, logical, 1, 0, within, buffer, -1);
++}
++int ubi_erase_block(int fd, size_t block)
++{
++    if (block >= FLASH_BLOCK_COUNT) {
++        errno = EINVAL;
++        return -1;
++    }
++    Cache *cache = attach(fd, 0);
++    if (cache == NULL)
++        return -1;
++    if (move_block(fd, cache, block, 0, 1, 0, NULL, -1) == -1)
++        return -1;
++    return static_level(fd, cache);
++}
++int ubi_mark_bad(int fd, size_t peb)
++{
++    if (peb < UBI_META_BLOCKS || peb >= UBI_PEB_COUNT) {
++        errno = EINVAL;
++        return -1;
++    }
++    Cache *cache = attach(fd, 0);
++    if (cache == NULL)
++        return -1;
++    if (cache->state.bad_mask & (UINT32_C(1) << peb))
++        return 0;
++    for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++)
++        if (cache->state.mapping[i] == peb)
++            return move_block(fd, cache, i, 1, 0, 0, NULL, -1);
++    UbiInfo pending = cache->state;
++    pending.bad_mask |= UINT32_C(1) << peb;
++    if (publish(fd, cache, &pending) == -1 || mark_physical_bad(fd, peb) == -1)
++        return -1;
++    return synchronize(fd);
++}
++int ubi_scrub(int fd, size_t block)
++{
++    if (block >= FLASH_BLOCK_COUNT) {
++        errno = EINVAL;
++        return -1;
++    }
++    Cache *cache = attach(fd, 0);
++    return cache == NULL ? -1 : move_block(fd, cache, block, 0, 0, 0, NULL, -1);
++}
++int ubi_flip_bit(int fd, size_t peb, size_t page, size_t byte, unsigned int bit)
++{
++    if (peb < UBI_META_BLOCKS || peb >= UBI_PEB_COUNT ||
++        page >= FLASH_PAGES_PER_BLOCK || byte >= FLASH_PAGE_SIZE || bit >= 8) {
++        errno = EINVAL;
++        return -1;
++    }
++    unsigned char value;
++    off_t offset = page_offset(peb * FLASH_PAGES_PER_BLOCK + page) + (off_t)byte;
++    if (transfer(fd, &value, 1, offset, 0) == -1)
++        return -1;
++    value ^= (unsigned char)(1U << bit);
++    if (transfer(fd, &value, 1, offset, 1) == -1)
++        return -1;
++    return synchronize(fd);
++}
++int ubi_get_info(int fd, UbiInfo *info)
++{
++    if (info == NULL) {
++        errno = EINVAL;
++        return -1;
++    }
++    Cache *cache = attach(fd, 1);
++    if (cache == NULL)
++        return -1;
++    *info = cache->state;
++    return 0;
++}
++void ubi_get_stats(UbiStats *result)
++{
++    if (result != NULL)
++        *result = stats;
++}
+diff --git a/tools/flashctl.c b/tools/flashctl.c
+new file mode 100644
+--- /dev/null
++++ b/tools/flashctl.c
+@@ -0,0 +1,102 @@
++#define _POSIX_C_SOURCE 200809L
++#include "../include/ubi.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/file.h>
++#include <unistd.h>
++static int number(const char *text, uint64_t *value)
++{
++    char *end;
++    errno = 0;
++    uint64_t parsed = (uint64_t)strtoull(text, &end, 0);
++    if (errno != 0 || end == text || *end != '\0' || text[0] == '-') {
++        errno = EINVAL;
++        return -1;
++    }
++    *value = parsed;
++    return 0;
++}
++int main(int argc, char **argv)
++{
++    int valid = argc == 3 && strcmp(argv[2], "info") == 0;
++    valid = valid || (argc == 4 &&
++             (strcmp(argv[2], "bad") == 0 || strcmp(argv[2], "scrub") == 0 ||
++              strcmp(argv[2], "erase") == 0));
++    valid = valid || (argc == 7 && strcmp(argv[2], "flip") == 0);
++    if (!valid) {
++        fprintf(stderr, "Usage: %s <image> info\n"
++                        "       %s <image> bad <physical-block>\n"
++                        "       %s <image> scrub <logical-block>\n"
++                        "       %s <image> erase <logical-block>\n"
++                        "       %s <image> flip <physical-block> <page> <byte> <bit>\n",
++                argv[0], argv[0], argv[0], argv[0], argv[0]);
++        return 1;
++    }
++    int editing = argc != 3;
++    int fd = open(argv[1], (editing ? O_RDWR : O_RDONLY) | O_CLOEXEC);
++    if (fd == -1) {
++        perror("Opening image");
++        return 1;
++    }
++    int result = -1;
++    if (flock(fd, (editing ? LOCK_EX : LOCK_SH) | LOCK_NB) == -1) {
++        perror("Unmount the image before hardware inspection");
++        close(fd);
++        return 1;
++    }
++    if (ubi_detect(fd) != 1) {
++        fprintf(stderr, "This command requires a UBI-simulated image.\n");
++        close(fd);
++        return 1;
++    }
++    uint64_t values[4] = {0};
++    for (int i = 3; i < argc; i++)
++        if (number(argv[i], &values[i - 3]) == -1)
++            goto done;
++    if (strcmp(argv[2], "info") == 0) {
++        UbiInfo info;
++        if (ubi_get_info(fd, &info) == -1)
++            goto done;
++        printf("Logical bytes: %u; physical bytes: %u; generation: %" PRIu64 "\n",
++               FLASH_IMAGE_SIZE, UBI_RAW_IMAGE_SIZE, info.generation);
++        printf("Bad-block mask: 0x%08" PRIx32 "\n", info.bad_mask);
++        uint32_t used = info.bad_mask | 3U;
++        for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++) {
++            used |= UINT32_C(1) << info.mapping[i];
++            printf("LEB %zu -> PEB %" PRIu32 "\n", i, info.mapping[i]);
++        }
++        size_t spares = 0;
++        for (size_t peb = 0; peb < UBI_PEB_COUNT; peb++) {
++            const char *state = peb < UBI_META_BLOCKS ? "metadata" :
++                (info.bad_mask & (UINT32_C(1) << peb)) ? "bad" :
++                (used & (UINT32_C(1) << peb)) ? "mapped" : "spare";
++            if (strcmp(state, "spare") == 0)
++                spares++;
++            printf("PEB %zu: %s, erases=%" PRIu64 "\n",
++                   peb, state, info.erase_count[peb]);
++        }
++        printf("Usable spares: %zu\n", spares);
++        result = 0;
++    } else if (strcmp(argv[2], "bad") == 0)
++        result = ubi_mark_bad(fd, (size_t)values[0]);
++    else if (strcmp(argv[2], "scrub") == 0)
++        result = ubi_scrub(fd, (size_t)values[0]);
++    else if (strcmp(argv[2], "erase") == 0)
++        result = flash_erase_block(fd, (size_t)values[0]);
++    else if (values[3] <= UINT_MAX)
++        result = ubi_flip_bit(fd, (size_t)values[0], (size_t)values[1],
++                               (size_t)values[2], (unsigned int)values[3]);
++    else
++        errno = EINVAL;
++done:
++    if (result == -1)
++        perror("Hardware command");
++    if (close(fd) == -1)
++        return 1;
++    return result == 0 ? 0 : 1;
++}
+diff --git a/tests/test_ubi.c b/tests/test_ubi.c
+new file mode 100644
+--- /dev/null
++++ b/tests/test_ubi.c
+@@ -0,0 +1,107 @@
++#define _POSIX_C_SOURCE 200809L
++#include "../include/fs_core.h"
++#include "../include/fs_store.h"
++#include "../include/ubi.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s errno=%d\n", __LINE__, #x, errno); exit(1); } } while (0)
++int main(int argc, char **argv)
++{
++    CHECK(argc == 2);
++    int fd = open(argv[1], O_RDWR);
++    CHECK(fd >= 0);
++    FsContext fs;
++    CHECK(fs_mount(fd, &fs) == 0);
++    UbiInfo info;
++    CHECK(ubi_get_info(fd, &info) == 0);
++    CHECK(info.generation == 1);
++    uint64_t id;
++    CHECK(fs_create_file(&fs, 1, "data.bin", 8, 0644, 1000, 1000, 1, &id) == 0);
++    unsigned char data[FS_PAYLOAD_SIZE * 5], back[sizeof(data)];
++    for (size_t i = 0; i < sizeof(data); i++)
++        data[i] = (unsigned char)(i % 251);
++    size_t count, index;
++    CHECK(fs_write_file(&fs, id, 0, data, sizeof(data), 2, &count) == 0);
++    CHECK(fs_snapshot_create(&fs, "original", 3) == 0);
++    CHECK(fs_read_file(&fs, id, 0, back, sizeof(back), &count) == 0);
++    CHECK(count == sizeof(data) && memcmp(data, back, count) == 0);
++    CHECK(fs_find_data_entry(&fs, id, 2, 0, &index) == 0);
++    size_t logical_page = fs.data_entries[index].header_slot;
++    size_t leb = logical_page / FLASH_PAGES_PER_BLOCK;
++    size_t within = logical_page % FLASH_PAGES_PER_BLOCK;
++    size_t peb = info.mapping[leb];
++    UbiStats before, after;
++    ubi_get_stats(&before);
++    CHECK(ubi_flip_bit(fd, peb, within, PAGE_HEADER_ENCODED_SIZE, 0) == 0);
++    CHECK(fs_read_file(&fs, id, 0, back, sizeof(back), &count) == 0);
++    CHECK(count == sizeof(data) && memcmp(data, back, count) == 0);
++    ubi_get_stats(&after);
++    CHECK(after.corrected_chunks > before.corrected_chunks);
++    CHECK(ubi_flip_bit(fd, peb, within, PAGE_HEADER_ENCODED_SIZE, 1) == 0);
++    CHECK(fs_read_file(&fs, id, 0, back, sizeof(back), &count) == -1);
++    CHECK(errno == EBADMSG);
++    CHECK(fs_mount(fd, &fs) == -1);
++    CHECK(ubi_flip_bit(fd, peb, within, PAGE_HEADER_ENCODED_SIZE, 0) == 0);
++    CHECK(ubi_flip_bit(fd, peb, within, PAGE_HEADER_ENCODED_SIZE, 1) == 0);
++    CHECK(fs_mount(fd, &fs) == 0);
++    CHECK(ubi_scrub(fd, leb) == 0);
++    CHECK(ubi_get_info(fd, &info) == 0);
++    CHECK(info.mapping[leb] != peb);
++    CHECK(fs_read_file(&fs, id, 0, back, sizeof(back), &count) == 0);
++    CHECK(count == sizeof(data) && memcmp(data, back, count) == 0);
++    peb = info.mapping[leb];
++    CHECK(ubi_mark_bad(fd, peb) == 0);
++    CHECK(ubi_get_info(fd, &info) == 0);
++    CHECK(info.mapping[leb] != peb && (info.bad_mask & (UINT32_C(1) << peb)));
++    CHECK(fs_mount(fd, &fs) == 0);
++    CHECK(fs_read_file(&fs, id, 0, back, sizeof(back), &count) == 0);
++    CHECK(count == sizeof(data) && memcmp(data, back, count) == 0);
++    for (size_t i = 0; i < 60; i++)
++        CHECK(flash_erase_block(fd, FLASH_BLOCK_COUNT - 1) == 0);
++    CHECK(fs_mount(fd, &fs) == 0);
++    CHECK(fs_read_file(&fs, id, 0, back, sizeof(back), &count) == 0);
++    CHECK(count == sizeof(data) && memcmp(data, back, count) == 0);
++    CHECK(ubi_get_info(fd, &info) == 0);
++    uint64_t minimum = UINT64_MAX, maximum = 0;
++    for (size_t i = UBI_META_BLOCKS; i < UBI_PEB_COUNT; i++) {
++        if (info.bad_mask & (UINT32_C(1) << i))
++            continue;
++        if (info.erase_count[i] < minimum)
++            minimum = info.erase_count[i];
++        if (info.erase_count[i] > maximum)
++            maximum = info.erase_count[i];
++    }
++    CHECK(maximum - minimum <= 6);
++    FsContext view;
++    CHECK(fs_open_snapshot(fd, "original", &view) == 0);
++    CHECK(fs_read_file(&view, id, 0, back, sizeof(back), &count) == 0);
++    CHECK(count == sizeof(data) && memcmp(data, back, count) == 0);
++    unsigned char erased[FLASH_PAGE_SIZE];
++    memset(erased, 0xFF, sizeof(erased));
++    size_t reserved_page = (FLASH_BLOCK_COUNT - 1) * FLASH_PAGES_PER_BLOCK;
++    CHECK(flash_program_page(fd, reserved_page, erased) == 0);
++    CHECK(flash_program_page(fd, reserved_page, erased) == -1 && errno == EBUSY);
++    CHECK(flash_erase_block(fd, FLASH_BLOCK_COUNT - 1) == 0);
++    CHECK(ubi_get_info(fd, &info) == 0);
++    uint32_t used = info.bad_mask | 3U;
++    for (size_t i = 0; i < FLASH_BLOCK_COUNT; i++)
++        used |= UINT32_C(1) << info.mapping[i];
++    for (size_t i = UBI_META_BLOCKS; i < UBI_PEB_COUNT; i++)
++        if (!(used & (UINT32_C(1) << i)))
++            CHECK(ubi_mark_bad(fd, i) == 0);
++    CHECK(ubi_mark_bad(fd, info.mapping[leb]) == -1 && errno == ENOSPC);
++    CHECK(flash_erase_block(fd, leb) == -1 && errno == ENOSPC);
++    CHECK(fs_mount(fd, &fs) == 0);
++    CHECK(fs_read_file(&fs, id, 0, back, sizeof(back), &count) == 0);
++    CHECK(count == sizeof(data) && memcmp(data, back, count) == 0);
++    ubi_get_stats(&after);
++    printf("PASS: ECC, remapping, retirement, wear leveling, metadata rotation, snapshots and spare exhaustion. Erase spread=%" PRIu64 ", corrected=%" PRIu64 "\n",
++           maximum - minimum, after.corrected_chunks);
++    CHECK(close(fd) == 0);
++    return 0;
++}

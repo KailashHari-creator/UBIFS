@@ -368,8 +368,7 @@ static uint64_t after_id(uint64_t value)
     return value == UINT64_MAX ? UINT64_MAX : value + 1;
 }
 
-static int mount_view(int fd, FsContext *fs, uint64_t transaction,
-                       uint64_t file_id, uint64_t version)
+static int mount_view(int fd, FsContext *fs, uint64_t transaction, uint64_t file_id, uint64_t version)
 {
     if (fs == NULL) {
         errno = EINVAL;
@@ -388,6 +387,10 @@ static int mount_view(int fd, FsContext *fs, uint64_t transaction,
     Superblock sb;
     if (flash_read_page(fd, 0, page) == -1 ||
         fs_decode_superblock(page, &sb) == -1)
+        return -1;
+    uint64_t watermark_file, watermark_page, watermark_transaction;
+    if (fs_decode_watermark(page, &watermark_file, &watermark_page,
+                            &watermark_transaction) == -1)
         return -1;
     FsContext pending = {0};
     pending.fd = fd;
@@ -492,6 +495,12 @@ static int mount_view(int fd, FsContext *fs, uint64_t transaction,
     pending.next_page_id = after_id(max_page);
     pending.next_transaction_id = after_id(max_transaction);
     pending.next_file_id = after_id(max_file);
+    if (watermark_file > pending.next_file_id)
+    pending.next_file_id = watermark_file;
+    if (watermark_page > pending.next_page_id)
+        pending.next_page_id = watermark_page;
+    if (watermark_transaction > pending.next_transaction_id)
+        pending.next_transaction_id = watermark_transaction;
     pending.allocator.next_hint = FLASH_PAGES_PER_BLOCK;
     pending.read_only = transaction != 0 || file_id != 0;
     *fs = pending;

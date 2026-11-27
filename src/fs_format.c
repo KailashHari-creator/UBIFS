@@ -364,3 +364,54 @@ int fs_decode_dir_entry(const unsigned char *source, FsDirEntry *entry)
     *entry = temporary;
     return 0;
 }
+
+int fs_encode_watermark(unsigned char *page, uint64_t file_id,
+                          uint64_t page_id, uint64_t transaction_id)
+{
+    if (page == NULL || file_id == 0 || page_id == 0 || transaction_id == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    unsigned char *p = page + SUPERBLOCK_ENCODED_SIZE;
+    fs_put_u32_le(p, FS_WATERMARK_MAGIC);
+    fs_put_u64_le(p + 4, file_id);
+    fs_put_u64_le(p + 12, page_id);
+    fs_put_u64_le(p + 20, transaction_id);
+    fs_put_u32_le(p + 28, fs_crc32(p, 28));
+    return 0;
+}
+int fs_decode_watermark(const unsigned char *page, uint64_t *file_id,
+                          uint64_t *page_id, uint64_t *transaction_id)
+{
+    if (page == NULL || file_id == NULL || page_id == NULL ||
+        transaction_id == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    const unsigned char *p = page + SUPERBLOCK_ENCODED_SIZE;
+    size_t i = 0;
+    while (i < FS_WATERMARK_ENCODED_SIZE && p[i] == 0xFF)
+        i++;
+    if (i == FS_WATERMARK_ENCODED_SIZE) {
+        *file_id = 0;
+        *page_id = 0;
+        *transaction_id = 0;
+        return 0;
+    }
+    if (fs_get_u32_le(p) != FS_WATERMARK_MAGIC ||
+        fs_get_u32_le(p + 28) != fs_crc32(p, 28)) {
+        errno = EBADMSG;
+        return -1;
+    }
+    uint64_t file = fs_get_u64_le(p + 4);
+    uint64_t record = fs_get_u64_le(p + 12);
+    uint64_t transaction = fs_get_u64_le(p + 20);
+    if (file == 0 || record == 0 || transaction == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    *file_id = file;
+    *page_id = record;
+    *transaction_id = transaction;
+    return 0;
+}

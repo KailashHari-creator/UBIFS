@@ -29,6 +29,8 @@
 #define RECORD_KIND_DIR_ENTRY 0x0609
 #define RECORD_KIND_SNAPSHOT 0x060D
 #define FS_SNAPSHOT_ENCODED_SIZE 88
+#define FS_WATERMARK_MAGIC 0x574D3031
+#define FS_WATERMARK_ENCODED_SIZE 32
 
 typedef struct Superblock 
 {
@@ -189,5 +191,9 @@ int fs_encode_dir_entry(const FsDirEntry *entry, unsigned char *destination);
 int fs_decode_dir_entry(const unsigned char *source, FsDirEntry *entry);
 
 int fs_append_record(int fd, FsAllocator *allocator, const PageHeader *header, const unsigned char *payload, size_t *stored_header_slot);
+
+int fs_encode_watermark(unsigned char *page, uint64_t file_id, uint64_t page_id, uint64_t transaction_id);
+
+int fs_decode_watermark(const unsigned char *page, uint64_t *file_id, uint64_t *page_id, uint64_t *transaction_id);
 
 #endif

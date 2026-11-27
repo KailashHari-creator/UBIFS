@@ -127,7 +127,7 @@ int main(void)
         FORMAT_VERSION + 1U,
         RECORD_KIND_FILE_DATA ^ 1U,
         FLASH_PAGE_COUNT,
-        FLASH_PAGE_SIZE + 1U
+        FS_PAYLOAD_SIZE + 1U
     };
 
     for (size_t i = 0; i < 5; i++)
@@ -166,7 +166,7 @@ int main(void)
             case 1: invalid.format_version++; break;
             case 2: invalid.record_kind ^= 1U; break;
             case 3: invalid.data_slot = FLASH_PAGE_COUNT; break;
-            case 4: invalid.payload_length = FLASH_PAGE_SIZE + 1U; break;
+            case 4: invalid.payload_length = FS_PAYLOAD_SIZE + 1U; break;
         }
 
         errno = 0;
@@ -177,7 +177,7 @@ int main(void)
     /* Accepted boundary values. */
     PageHeader boundary = original;
     boundary.data_slot = FLASH_PAGE_COUNT - 1;
-    boundary.payload_length = FLASH_PAGE_SIZE;
+    boundary.payload_length = FS_PAYLOAD_SIZE;
 
     CHECK(fs_encode_page_header(&boundary, damaged) == 0 &&
           fs_decode_page_header(damaged, &decoded) == 0,

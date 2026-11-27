@@ -1,3 +1,5 @@
+#include "../include/flash.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -17,7 +19,7 @@ int main (int argc, char* argv[])
     {
         unsigned char buffer[FLASH_PAGE_SIZE];
         memset(&buffer, 0xFF, sizeof(buffer));
-        for (int i=0; i<256; i++)
+        for (int i=0; i<FLASH_PAGE_COUNT; i++)
         {
             size_t progress = 0;
             while (progress < sizeof(buffer))

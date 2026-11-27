@@ -1,6 +1,7 @@
 #include "../include/fs_format.h"
 #include "../include/fs_store.h"
 #include "../include/flash.h"
+#include "../include/fs_index.h"
 #include "../include/fs_core.h"
 #include <stdint.h>
 #include <errno.h>
@@ -312,10 +313,12 @@ int fs_raw_create_file(FsContext *fs, uint64_t parent_id, const char *name, size
 {
     return fs_create_node(fs, parent_id, name, name_length, permissions, uid, gid, now, create_id, FS_TYPE_REGULAR);
 }
+
 int fs_raw_mkdir(FsContext *fs, uint64_t parent_id, const char *name, size_t name_length, uint16_t permissions, uint32_t uid, uint32_t gid, uint64_t now, uint64_t *create_id)
 {
     return fs_create_node(fs, parent_id, name, name_length, permissions, uid, gid, now, create_id, FS_TYPE_DIRECTORY);
 }
+
 int fs_lookup_child(const FsContext *fs, uint64_t parent_id, const char *name, size_t name_length, uint64_t *file_id)
 {
     if (fs == NULL || file_id == NULL) 
@@ -418,14 +421,13 @@ int fs_read_file (const FsContext *fs, uint64_t file_id, uint64_t file_offset, u
         size_t chunk = toCopy - *bytes_read;
         if (chunk > bytesPageRem)
             chunk = bytesPageRem;
-        size_t dataIndex;
-        if (fs_find_data_entry(fs, file_id, inode->file_version,
-                               (uint32_t)pageIndex, &dataIndex) == -1) {
+        FsDataEntry indexed;
+        if (fs_index_lookup(fs, file_id, (uint32_t)pageIndex, &indexed) == -1) {
             if (errno == ENOENT)
                 errno = EIO;
             return -1;
         }
-        const FsDataEntry *entry = &fs->data_entries[dataIndex];
+        const FsDataEntry *entry = &indexed;
         if (fs_load_data_record(fs->fd, entry->header_slot,
                                 &local_header, local_buffer) == -1)
             return -1;

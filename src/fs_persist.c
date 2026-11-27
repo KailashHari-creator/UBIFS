@@ -1,18 +1,25 @@
 #include "../include/fs_core.h"
 #include "../include/fs_store.h"
+#include "../include/fs_index.h"
+
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+
 int fs_raw_context_init_fresh(int, FsContext *, uint32_t, uint32_t, uint64_t);
-int fs_raw_create_file(FsContext *, uint64_t, const char *, size_t, uint16_t,
-                       uint32_t, uint32_t, uint64_t, uint64_t *);
-int fs_raw_mkdir(FsContext *, uint64_t, const char *, size_t, uint16_t,
-                 uint32_t, uint32_t, uint64_t, uint64_t *);
-int fs_raw_write_file(FsContext *, uint64_t, uint64_t, const unsigned char *,
-                      size_t, uint64_t, size_t *);
-static int commit_pending(FsContext *pending, uint64_t first, uint64_t transaction)
+
+int fs_raw_create_file(FsContext *, uint64_t, const char *, size_t, uint16_t, uint32_t, uint32_t, uint64_t, uint64_t *);
+
+int fs_raw_mkdir(FsContext *, uint64_t, const char *, size_t, uint16_t, uint32_t, uint32_t, uint64_t, uint64_t *);
+
+int fs_raw_write_file(FsContext *, uint64_t, uint64_t, const unsigned char *, size_t, uint64_t, size_t *);
+
+static int commit_pending(FsContext *pending, const FsContext *previous,
+                           uint64_t first, uint64_t transaction)
 {
+    if (fs_index_prepare(pending, previous, transaction) == -1)
+        return -1;
     if (first == 0 || pending->next_page_id <= first ||
         pending->next_page_id == UINT64_MAX) {
         errno = EOVERFLOW;
@@ -36,11 +43,11 @@ static int commit_pending(FsContext *pending, uint64_t first, uint64_t transacti
         return -1;
     return fs_sync(pending);
 }
-static int finish_pending(FsContext *fs, FsContext *pending, int result,
-                           uint64_t first, uint64_t transaction)
+
+static int finish_pending(FsContext *fs, FsContext *pending, int result, uint64_t first, uint64_t transaction)
 {
     if (result == 0)
-        result = commit_pending(pending, first, transaction);
+        result = commit_pending(pending, fs, first, transaction);
     if (result == -1) {
         if (pending->next_page_id != fs->next_page_id ||
             pending->next_transaction_id != fs->next_transaction_id) {
@@ -55,6 +62,7 @@ static int finish_pending(FsContext *fs, FsContext *pending, int result,
     *fs = *pending;
     return 0;
 }
+
 static int writable(const FsContext *fs)
 {
     if (fs == NULL) {
@@ -71,8 +79,8 @@ static int writable(const FsContext *fs)
     }
     return 0;
 }
-int fs_context_init_fresh(int fd, FsContext *fs, uint32_t uid,
-                          uint32_t gid, uint64_t now)
+
+int fs_context_init_fresh(int fd, FsContext *fs, uint32_t uid, uint32_t gid, uint64_t now)
 {
     if (fs == NULL) {
         errno = EINVAL;
@@ -81,15 +89,12 @@ int fs_context_init_fresh(int fd, FsContext *fs, uint32_t uid,
     FsContext pending;
     if (fs_raw_context_init_fresh(fd, &pending, uid, gid, now) == -1)
         return -1;
-    if (commit_pending(&pending, 1, 1) == -1)
+    if (if (commit_pending(&pending, NULL, 1, 1) == -1))
         return -1;
     *fs = pending;
     return 0;
 }
-static int create_object(FsContext *fs, uint64_t parent_id, const char *name,
-                          size_t length, uint16_t permissions, uint32_t uid,
-                          uint32_t gid, uint64_t now, uint64_t *created,
-                          int directory)
+static int create_object(FsContext *fs, uint64_t parent_id, const char *name, size_t length, uint16_t permissions, uint32_t uid, uint32_t gid, uint64_t now, uint64_t *created, int directory)
 {
     if (created == NULL) {
         errno = EINVAL;
@@ -112,9 +117,7 @@ static int create_object(FsContext *fs, uint64_t parent_id, const char *name,
     *created = id;
     return 0;
 }
-int fs_create_file(FsContext *fs, uint64_t parent_id, const char *name,
-                   size_t length, uint16_t permissions, uint32_t uid,
-                   uint32_t gid, uint64_t now, uint64_t *created)
+int fs_create_file(FsContext *fs, uint64_t parent_id, const char *name, size_t length, uint16_t permissions, uint32_t uid, uint32_t gid, uint64_t now, uint64_t *created)
 {
     return create_object(fs, parent_id, name, length, permissions,
                           uid, gid, now, created, 0);
@@ -162,12 +165,20 @@ static int bad_image(void)
 static int apply_transaction(FsContext *fs, const StoredRecord *records,
                               const size_t *members, size_t count)
 {
+    size_t root_slot = 0, roots = 0;
     unsigned char payload[FS_PAYLOAD_SIZE];
     PageHeader header;
     for (size_t i = 0; i < count; i++) {
         const StoredRecord *record = &records[members[i]];
         if (record->header.record_kind != RECORD_KIND_INODE)
             continue;
+        if (record->header.record_kind == RECORD_KIND_INDEX_NODE)
+            continue;
+        if (record->header.record_kind == RECORD_KIND_INDEX_ROOT) {
+            root_slot = record->slot;
+            roots++;
+            continue;
+        }
         if (fs_load_data_record(fs->fd, record->slot, &header, payload) == -1)
             return -1;
         FsInode inode;
@@ -297,12 +308,16 @@ static int apply_transaction(FsContext *fs, const StoredRecord *records,
         if (index == fs->dir_entry_count)
             fs->dir_entry_count++;
     }
-    return 0;
+    if (roots != 1)
+        return bad_image();
+    return fs_index_accept_root(fs, root_slot);
 }
+
 static uint64_t after_id(uint64_t value)
 {
     return value == UINT64_MAX ? UINT64_MAX : value + 1;
 }
+
 int fs_mount(int fd, FsContext *fs)
 {
     if (fs == NULL) {

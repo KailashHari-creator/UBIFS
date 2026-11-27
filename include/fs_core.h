@@ -35,6 +35,7 @@ typedef struct FsContext
 {
     int fd;
     int recovery_required;
+    uint64_t index_slot;
     FsAllocator allocator;
     FsInodeEntry inodes[FS_MAX_INODES];
     FsDirectoryEntry dir_entries[FS_MAX_DIR_ENTRIES];

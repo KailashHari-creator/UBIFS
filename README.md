@@ -344,11 +344,131 @@ Generated files and runtime images are excluded from normal Git tracking.
 - Extended format-4 records require the updated reader. Older binaries cannot
   interpret symlinks, deletion records or pruning checkpoints.
 
+## Interactive filesystem observatory
+
+We provide two interfaces to the same C test engine:
+
+- `tests/fs_runner.c`: standalone tests with human-readable and JSONL output.
+- `tools/fs_console.py`: a local browser dashboard that launches the C runner
+  and displays its actual results.
+
+The dashboard provides:
+
+- Complete-suite and individual-case execution.
+- Configurable random seed and model-operation count.
+- Live execution events, assertion counts, timings and failure diagnostics.
+- Logical-to-physical block mappings, bad-block state and erase distributions.
+- Persisted file-data index diagrams read using `index_dump`.
+- Per-case operation traces.
+- Downloadable JSON reports.
+- A separate disposable FUSE playground with a browser command terminal.
+
+### Build the test runner
+
+First build the normal tools using the repository's Build instructions.
+
+Then build the runner:
+
+```bash
+mkdir -p bin
+
+gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g \
+    -DTEST_COMMIT="\"$(git rev-parse --short=12 HEAD)\"" \
+    tests/fs_runner.c src/*.c \
+    -Wl,--wrap=pread,--wrap=pwrite,--wrap=fsync \
+    -o bin/fs_runner
+```
+
+The linker wrapping flags are required for the runner's I/O accounting
+and fault-injection tests.
+
+### Launch the dashboard
+
+Run inside Ubuntu/Linux or Ubuntu under WSL with Python 3.9 or newer:
+
+```bash
+python3 tools/fs_console.py
+```
+
+Open http://localhost:8765.
+
+No third-party Python packages, CDN assets or internet connection are required.
+
+Optional arguments:
+
+```bash
+python3 tools/fs_console.py --port 8766 --no-browser
+```
+
+The dashboard requires `bin/fs_runner` and `bin/fs_maint`.
+Tree inspection additionally requires `bin/index_dump`.
+
+### FUSE playground
+
+Click **Create & mount** to format and mount a new playground image.
+
+This requires:
+
+- An accessible `/dev/fuse`.
+- `bin/mkfs_demo`.
+- `bin/ubifs_mount`.
+- `fusermount3`.
+
+Example terminal command:
+
+```bash
+mkdir demo; printf 'Hello\n' > demo/notes.txt; cat demo/notes.txt
+```
+
+The terminal executes local Bash commands with the privileges of the
+Linux user running the application. It is not a sandbox.
+
+Each submitted command starts at the playground mount root.
+Use `cd directory && command` for operations within a subdirectory.
+
+Commands have a 20-second execution limit and bounded output.
+Interactive programs requiring a TTY are not supported.
+
+Use **Unmount** before finishing. Stop the server with Ctrl+C.
+
+### Reports and retained artifacts
+
+Session logs and playground images are retained under:
+
+```text
+work/console-*/
+```
+
+The C runner retains test images and traces under:
+
+```text
+work/fs-tests-*/
+```
+
+The dashboard's **Export report** button saves the current run's
+configuration, provenance, case results, metrics and summary as JSON.
+
+Hardware and filesystem inspector values describe each completed case's
+reported final state. Tree diagrams come from that case's persisted image.
+
+I/O counters cover the runner's worker process; external maintenance
+subprocesses are excluded.
+
+### Test scope
+
+The automated suite exercises the C filesystem core and simulated
+flash/UBI hardware.
+
+A passing suite does not certify live mounted-FUSE behavior or physical
+power-cut tolerance. The separate FUSE playground supports manual testing
+through normal Linux commands.
+
+The web server binds only to `127.0.0.1`.
+
 ## Remaining implementation milestones
 
 The previously planned namespace, linking, write-back and retention features
-are implemented. Final stress validation, FUSE integration evidence and any
-repairs identified by those tests remain before submission.
+are implemented.
 
 See [FEATURES.md](docs/FEATURES.md) for the exact semantics and limitations.
 

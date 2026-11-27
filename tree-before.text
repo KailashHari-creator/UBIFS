@@ -1,0 +1,11 @@
+Root: slot=32 id=17 level=1
+Internal level=1 slot=32 id=17
+  file=2 page=2 -> slot=30 id=15
+  file=2 page=4 -> slot=31 id=16
+Leaf level=0 slot=30 id=15
+  file=2 page=0 -> slot=24 id=9
+  file=2 page=1 -> slot=25 id=10
+  file=2 page=2 -> slot=26 id=11
+Leaf level=0 slot=31 id=16
+  file=2 page=3 -> slot=27 id=12
+  file=2 page=4 -> slot=28 id=13

@@ -226,6 +226,8 @@ static int demo_statfs(const char *path, struct statvfs *st)
     st->f_ffree = FS_MAX_INODES - mounted.inode_count;
     st->f_favail = st->f_ffree;
     st->f_namemax = FS_NAME_MAX;
+    if (mounted.read_only)
+        st->f_flag |= ST_RDONLY;
     return 0;
 }
 static void *demo_init(struct fuse_conn_info *connection, struct fuse_config *config)
@@ -254,27 +256,32 @@ static const struct fuse_operations operations = {
 };
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        fprintf(stderr, "Usage: %s <image> <mountpoint>\n", argv[0]);
+    if (argc != 3 && argc != 4) {
+        fprintf(stderr, "Usage: %s <image> <mountpoint> [snapshot-name]\n", argv[0]);
         return 1;
     }
-    int fd = open(argv[1], O_RDWR | O_CLOEXEC);
+    int snapshot = argc == 4;
+    int fd = open(argv[1], (snapshot ? O_RDONLY : O_RDWR) | O_CLOEXEC);
     if (fd == -1) {
         perror("Opening image");
         return 1;
     }
-    if (flock(fd, LOCK_EX | LOCK_NB) == -1) {
-        perror("Locking image");
+    if (flock(fd, (snapshot ? LOCK_SH : LOCK_EX) | LOCK_NB) == -1) {
+        perror("Locking image; unmount other views first");
         close(fd);
         return 1;
     }
-    if (fs_mount(fd, &mounted) == -1) {
+    int loaded = snapshot ? fs_open_snapshot(fd, argv[3], &mounted) :
+                            fs_mount(fd, &mounted);
+    if (loaded == -1) {
         perror("Recovering image");
         close(fd);
         return 1;
     }
     char *arguments[] = {
-        argv[0], "-f", "-s", "-o", "default_permissions", argv[2], NULL
+        argv[0], "-f", "-s", "-o",
+        snapshot ? "default_permissions,ro" : "default_permissions",
+        argv[2], NULL
     };
     int result = fuse_main(6, arguments, &operations, &mounted);
     if (fs_sync(&mounted) == -1) {

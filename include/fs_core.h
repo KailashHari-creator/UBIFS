@@ -9,6 +9,8 @@
 #define FS_MAX_INODES 32
 #define FS_MAX_DIR_ENTRIES 64
 #define FS_MAX_DATA_ENTRIES FLASH_PAGE_COUNT
+#define FS_MAX_SNAPSHOTS 16
+#define FS_SNAPSHOT_NAME_MAX 63
 
 typedef struct FsInodeEntry
 {
@@ -31,11 +33,23 @@ typedef struct FsDataEntry
     size_t header_slot;
 } FsDataEntry;
 
+typedef struct FsSnapshot
+{
+    uint64_t transaction_id;
+    uint64_t created_at;
+    uint32_t name_length;
+    char name[FS_SNAPSHOT_NAME_MAX + 1];
+} FsSnapshot;
+
 typedef struct FsContext
 {
     int fd;
     int recovery_required;
+    int read_only;
+    uint64_t last_transaction_id;
     uint64_t index_slot;
+    uint64_t index_page_id;
+    uint32_t index_level;
     FsAllocator allocator;
     FsInodeEntry inodes[FS_MAX_INODES];
     FsDirectoryEntry dir_entries[FS_MAX_DIR_ENTRIES];
@@ -46,6 +60,8 @@ typedef struct FsContext
     uint64_t next_transaction_id;
     FsDataEntry data_entries[FS_MAX_DATA_ENTRIES];
     size_t data_entry_count;
+    FsSnapshot snapshots[FS_MAX_SNAPSHOTS];
+    size_t snapshot_count;
 } FsContext;
 
 int fs_find_inode (const FsContext *fs, uint64_t file_id, size_t *index);
@@ -77,5 +93,11 @@ int fs_readdir(const FsContext *fs, uint64_t directory_id, size_t *cursor, FsDir
 int fs_mount(int fd, FsContext *fs);
 
 int fs_truncate_file(FsContext *fs, uint64_t file_id, uint64_t size, uint64_t now);
+
+int fs_snapshot_create(FsContext *fs, const char *name, uint64_t now);
+
+int fs_open_snapshot(int fd, const char *name, FsContext *view);
+
+int fs_open_version(int fd, uint64_t file_id, uint64_t version, FsContext *view);
 
 #endif

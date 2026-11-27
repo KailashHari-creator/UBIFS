@@ -27,6 +27,8 @@
 #define FS_NAME_MAX 255
 #define RECORD_KIND_INODE 0x0608
 #define RECORD_KIND_DIR_ENTRY 0x0609
+#define RECORD_KIND_SNAPSHOT 0x060D
+#define FS_SNAPSHOT_ENCODED_SIZE 88
 
 typedef struct Superblock 
 {

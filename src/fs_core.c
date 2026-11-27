@@ -674,14 +674,21 @@ int fs_sync(FsContext *fs)
         errno = EBADF;
         return -1;
     }
-    if (fs->recovery_required) {
+    if (fs->read_only)
+    {
+        return 0;
+    }
+    if (fs->recovery_required) 
+    {
         errno = EIO;
         return -1;
     }
     int result;
-    do {
+    do 
+    {
         result = fsync(fs->fd);
-    } while (result == -1 && errno == EINTR);
+    } 
+    while (result == -1 && errno == EINTR);
     return result;
 }
 

@@ -161,6 +161,8 @@ static int fs_record_shape_valid(uint16_t kind, uint32_t length)
             return length == FS_INDEX_NODE_ENCODED_SIZE;
         case RECORD_KIND_INDEX_ROOT:
             return length == FS_INDEX_ROOT_ENCODED_SIZE;
+        case RECORD_KIND_SNAPSHOT:
+            return length == FS_SNAPSHOT_ENCODED_SIZE;
         default:
             return 0;
     }

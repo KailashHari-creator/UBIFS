@@ -41,7 +41,10 @@ static int commit_pending(FsContext *pending, const FsContext *previous,
     if (fs_append_record(pending->fd, &pending->allocator, &header,
                          payload, &slot) == -1)
         return -1;
-    return fs_sync(pending);
+    int result = fs_sync(pending);
+    if (result == 0)
+        pending->last_transaction_id = transaction;
+    return result;
 }
 
 static int finish_pending(FsContext *fs, FsContext *pending, int result, uint64_t first, uint64_t transaction)
@@ -73,7 +76,8 @@ static int writable(const FsContext *fs)
         errno = EBADF;
         return -1;
     }
-    if (fs->recovery_required) {
+    if (fs->recovery_required || fs->read_only)  
+    {
         errno = EROFS;
         return -1;
     }
@@ -89,7 +93,7 @@ int fs_context_init_fresh(int fd, FsContext *fs, uint32_t uid, uint32_t gid, uin
     FsContext pending;
     if (fs_raw_context_init_fresh(fd, &pending, uid, gid, now) == -1)
         return -1;
-    if (if (commit_pending(&pending, NULL, 1, 1) == -1))
+    if (commit_pending(&pending, NULL, 1, 1) == -1)
         return -1;
     *fs = pending;
     return 0;
@@ -162,6 +166,46 @@ static int bad_image(void)
     errno = EIO;
     return -1;
 }
+
+static int snapshot_name_valid(const char *name, size_t length)
+{
+    if (length == 0 || length > FS_SNAPSHOT_NAME_MAX)
+        return 0;
+    if ((length == 1 && name[0] == '.') ||
+        (length == 2 && name[0] == '.' && name[1] == '.'))
+        return 0;
+    for (size_t i = 0; i < length; i++)
+        if (name[i] == '/' || name[i] == '\0')
+            return 0;
+    return 1;
+}
+static int replay_snapshot(FsContext *fs, size_t slot)
+{
+    unsigned char payload[FS_PAYLOAD_SIZE];
+    PageHeader header;
+    if (fs_load_data_record(fs->fd, slot, &header, payload) == -1)
+        return -1;
+    FsSnapshot snapshot = {0};
+    snapshot.transaction_id = fs_get_u64_le(payload);
+    snapshot.created_at = fs_get_u64_le(payload + 8);
+    snapshot.name_length = fs_get_u32_le(payload + 16);
+    if (header.file_id != 0 || header.file_version != 0 ||
+        header.file_page_index != 0 || fs_get_u32_le(payload + 20) != 0 ||
+        snapshot.transaction_id == 0 ||
+        snapshot.transaction_id != fs->last_transaction_id ||
+        snapshot.transaction_id >= header.transaction_id ||
+        !snapshot_name_valid((const char *)payload + 24, snapshot.name_length))
+        return bad_image();
+    if (fs->snapshot_count >= FS_MAX_SNAPSHOTS)
+        return bad_image();
+    memcpy(snapshot.name, payload + 24, snapshot.name_length);
+    for (size_t i = 0; i < fs->snapshot_count; i++)
+        if (strcmp(fs->snapshots[i].name, snapshot.name) == 0)
+            return bad_image();
+    fs->snapshots[fs->snapshot_count++] = snapshot;
+    return 0;
+}
+
 static int apply_transaction(FsContext *fs, const StoredRecord *records,
                               const size_t *members, size_t count)
 {
@@ -172,13 +216,6 @@ static int apply_transaction(FsContext *fs, const StoredRecord *records,
         const StoredRecord *record = &records[members[i]];
         if (record->header.record_kind != RECORD_KIND_INODE)
             continue;
-        if (record->header.record_kind == RECORD_KIND_INDEX_NODE)
-            continue;
-        if (record->header.record_kind == RECORD_KIND_INDEX_ROOT) {
-            root_slot = record->slot;
-            roots++;
-            continue;
-        }
         if (fs_load_data_record(fs->fd, record->slot, &header, payload) == -1)
             return -1;
         FsInode inode;
@@ -276,8 +313,21 @@ static int apply_transaction(FsContext *fs, const StoredRecord *records,
         }
         if (record->header.record_kind == RECORD_KIND_INODE)
             continue;
-        if (record->header.record_kind != RECORD_KIND_DIR_ENTRY)
-            return bad_image();
+        if (record->header.record_kind == RECORD_KIND_INDEX_NODE)
+            continue;
+        if (record->header.record_kind == RECORD_KIND_INDEX_ROOT) 
+        {
+            root_slot = record->slot;
+            roots++;
+            continue;
+        }
+        if (record->header.record_kind != RECORD_KIND_DIR_ENTRY) {
+            if (record->header.record_kind != RECORD_KIND_SNAPSHOT)
+                return bad_image();
+            if (replay_snapshot(fs, record->slot) == -1)
+                return -1;
+            continue;
+        }
         if (fs_load_data_record(fs->fd, record->slot, &header, payload) == -1)
             return -1;
         FsDirEntry entry;
@@ -318,7 +368,8 @@ static uint64_t after_id(uint64_t value)
     return value == UINT64_MAX ? UINT64_MAX : value + 1;
 }
 
-int fs_mount(int fd, FsContext *fs)
+static int mount_view(int fd, FsContext *fs, uint64_t transaction,
+                       uint64_t file_id, uint64_t version)
 {
     if (fs == NULL) {
         errno = EINVAL;
@@ -386,11 +437,14 @@ int fs_mount(int fd, FsContext *fs)
         used++;
     }
     uint64_t previous_page = 0, previous_transaction = 0;
+    int found = 0;
     for (size_t c = 0; c < committed; c++) {
         const StoredRecord *commit = &records[commits[c]];
         PageHeader header;
         if (fs_load_data_record(fd, commit->slot, &header, payload) == -1)
             return -1;
+        if (transaction != 0 && header.transaction_id > transaction)
+            break;
         uint64_t first = fs_get_u64_le(payload);
         uint64_t count = fs_get_u64_le(payload + 8);
         if (first == 0 || count == 0 || count > FLASH_PAGE_COUNT ||
@@ -417,6 +471,19 @@ int fs_mount(int fd, FsContext *fs)
             return -1;
         previous_page = header.page_id;
         previous_transaction = header.transaction_id;
+        pending.last_transaction_id = header.transaction_id;
+        size_t version_index;
+        if ((transaction != 0 && header.transaction_id == transaction) ||
+            (file_id != 0 &&
+             fs_find_inode(&pending, file_id, &version_index) == 0 &&
+             pending.inodes[version_index].inode.file_version == version)) {
+            found = 1;
+            break;
+        }
+    }
+    if ((transaction != 0 || file_id != 0) && !found) {
+        errno = ENOENT;
+        return -1;
     }
     size_t root;
     if (fs_find_inode(&pending, 1, &root) == -1 ||
@@ -426,6 +493,7 @@ int fs_mount(int fd, FsContext *fs)
     pending.next_transaction_id = after_id(max_transaction);
     pending.next_file_id = after_id(max_file);
     pending.allocator.next_hint = FLASH_PAGES_PER_BLOCK;
+    pending.read_only = transaction != 0 || file_id != 0;
     *fs = pending;
     return 0;
 }
@@ -520,6 +588,97 @@ int fs_truncate_file(FsContext *fs, uint64_t file_id, uint64_t size, uint64_t no
         pending.inodes[index].inode = inode;
         pending.inodes[index].header_slot = slot;
     }
+    return finish_pending(fs, &pending, result, fs->next_page_id,
+                           fs->next_transaction_id);
+}
+
+int fs_mount(int fd, FsContext *fs)
+{
+    return mount_view(fd, fs, 0, 0, 0);
+}
+int fs_open_version(int fd, uint64_t file_id, uint64_t version, FsContext *view)
+{
+    if (file_id == 0 || version == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return mount_view(fd, view, 0, file_id, version);
+}
+int fs_open_snapshot(int fd, const char *name, FsContext *view)
+{
+    if (name == NULL || view == NULL ||
+        !snapshot_name_valid(name, strlen(name))) {
+        errno = EINVAL;
+        return -1;
+    }
+    FsContext latest;
+    if (fs_mount(fd, &latest) == -1)
+        return -1;
+    for (size_t i = 0; i < latest.snapshot_count; i++)
+        if (strcmp(latest.snapshots[i].name, name) == 0)
+            return mount_view(fd, view, latest.snapshots[i].transaction_id, 0, 0);
+    errno = ENOENT;
+    return -1;
+}
+int fs_snapshot_create(FsContext *fs, const char *name, uint64_t now)
+{
+    if (name == NULL || !snapshot_name_valid(name, strlen(name))) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (writable(fs) == -1)
+        return -1;
+    if (fs->snapshot_count > FS_MAX_SNAPSHOTS) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (size_t i = 0; i < fs->snapshot_count; i++)
+        if (strcmp(fs->snapshots[i].name, name) == 0) {
+            errno = EEXIST;
+            return -1;
+        }
+    if (fs->snapshot_count == FS_MAX_SNAPSHOTS) {
+        errno = ENOSPC;
+        return -1;
+    }
+    if (fs->last_transaction_id == 0 || fs->next_transaction_id == 0 ||
+        fs->next_transaction_id == UINT64_MAX || fs->next_page_id == 0 ||
+        fs->next_page_id > UINT64_MAX - 3) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    size_t available = 0;
+    for (size_t i = FLASH_PAGES_PER_BLOCK;
+         i < FLASH_PAGE_COUNT - FLASH_PAGES_PER_BLOCK; i++)
+        if (fs->allocator.state[i] == FS_PAGE_FREE)
+            available++;
+    if (available < 3) {
+        errno = ENOSPC;
+        return -1;
+    }
+    FsContext pending = *fs;
+    FsSnapshot snapshot = {0};
+    snapshot.transaction_id = fs->last_transaction_id;
+    snapshot.created_at = now;
+    snapshot.name_length = (uint32_t)strlen(name);
+    memcpy(snapshot.name, name, snapshot.name_length);
+    unsigned char payload[FS_SNAPSHOT_ENCODED_SIZE] = {0};
+    fs_put_u64_le(payload, snapshot.transaction_id);
+    fs_put_u64_le(payload + 8, now);
+    fs_put_u32_le(payload + 16, snapshot.name_length);
+    memcpy(payload + 24, name, snapshot.name_length);
+    PageHeader header = {0};
+    header.magic = PH_MAGIC;
+    header.format_version = FORMAT_VERSION;
+    header.record_kind = RECORD_KIND_SNAPSHOT;
+    header.page_id = pending.next_page_id++;
+    header.transaction_id = pending.next_transaction_id++;
+    header.payload_length = sizeof(payload);
+    size_t slot;
+    int result = fs_append_record(pending.fd, &pending.allocator,
+                                  &header, payload, &slot);
+    if (result == 0)
+        pending.snapshots[pending.snapshot_count++] = snapshot;
     return finish_pending(fs, &pending, result, fs->next_page_id,
                            fs->next_transaction_id);
 }

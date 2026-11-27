@@ -87,6 +87,43 @@ int main(int argc, char *argv[])
           "Create notes.txt");
     CHECK(file_id == 2 && fs.inode_count == 2 && fs.dir_entry_count == 1,
           "Creation counts and file ID");
+      uint64_t work_id, nested_id, child_id, found_id;
+      CHECK(fs_mkdir(&fs, 1, "work", 4, 0755,
+                  1000, 1000, 12, &work_id) == 0);
+      CHECK(fs_lookup_child(&fs, 1, "work", 4, &found_id) == 0);
+      CHECK(found_id == work_id);
+      CHECK(fs_mkdir(&fs, work_id, "nested", 6, 0755,
+                  1000, 1000, 13, &nested_id) == 0);
+      CHECK(fs_create_file(&fs, nested_id, "notes.txt", 9, 0644,
+                        1000, 1000, 14, &child_id) == 0);
+      CHECK(fs_lookup_child(&fs, nested_id, "notes.txt", 9, &found_id) == 0);
+      CHECK(found_id == child_id && child_id != id);
+      CHECK(fs_lookup_child(&fs, 1, "notes.txt", 9, &found_id) == 0);
+      CHECK(found_id == id);
+      const unsigned char message[] = "Directory test";
+      unsigned char response[sizeof(message)];
+      size_t transferred;
+      CHECK(fs_write_file(&fs, child_id, 0, message, sizeof(message),
+                        15, &transferred) == 0);
+      CHECK(transferred == sizeof(message));
+      CHECK(fs_read_file(&fs, child_id, 0, response,
+                        sizeof(response), &transferred) == 0);
+      CHECK(transferred == sizeof(message));
+      CHECK(memcmp(response, message, sizeof(message)) == 0);
+      size_t work_index, root_index;
+      CHECK(fs_find_inode(&fs, work_id, &work_index) == 0);
+      CHECK(fs_find_inode(&fs, 1, &root_index) == 0);
+      CHECK(fs.inodes[work_index].inode.type == FS_TYPE_DIRECTORY);
+      CHECK(fs.inodes[work_index].inode.link_count == 3);
+      CHECK(fs.inodes[root_index].inode.link_count == 3);
+      CHECK(fs_mkdir(&fs, 1, "work", 4, 0755,
+                  1000, 1000, 16, &found_id) == -1);
+      CHECK(errno == EEXIST);
+      CHECK(fs_mkdir(&fs, id, "bad", 3, 0755,
+                  1000, 1000, 16, &found_id) == -1);
+      CHECK(errno == ENOTDIR);
+      CHECK(fs_lookup_child(&fs, work_id, "missing", 7, &found_id) == -1);
+      CHECK(errno == ENOENT);
     CHECK(fs.next_file_id == 3 && fs.next_page_id == 5 &&
           fs.next_transaction_id == 3, "Creation ID counters");
     size_t file_index;

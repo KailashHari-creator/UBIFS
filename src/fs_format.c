@@ -155,6 +155,8 @@ static int fs_record_shape_valid(uint16_t kind, uint32_t length)
             return length == INODE_ENCODED_SIZE;
         case RECORD_KIND_DIR_ENTRY:
             return length == FS_DIR_ENTRY_ENCODED_SIZE;
+        case RECORD_KIND_COMMIT:
+            return length == FS_COMMIT_ENCODED_SIZE;
         default:
             return 0;
     }

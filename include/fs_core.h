@@ -34,6 +34,7 @@ typedef struct FsDataEntry
 typedef struct FsContext
 {
     int fd;
+    int recovery_required;
     FsAllocator allocator;
     FsInodeEntry inodes[FS_MAX_INODES];
     FsDirectoryEntry dir_entries[FS_MAX_DIR_ENTRIES];
@@ -57,5 +58,23 @@ int fs_create_file (FsContext *fs, uint64_t parent_id, const char *name, size_t 
 int fs_find_data_entry (const FsContext *fs, uint64_t file_id, uint64_t file_version, uint32_t file_page_index, size_t *index);
 
 int fs_read_file (const FsContext *fs, uint64_t file_id, uint64_t file_offset, unsigned char* buffer, size_t length, size_t *bytes_read);
+
+int fs_write_file(FsContext *fs, uint64_t file_id, uint64_t file_offset, const unsigned char *buffer, size_t length, uint64_t now, size_t *bytes_written);
+
+int fs_sync(FsContext *fs);
+
+int fs_mkdir(FsContext *fs, uint64_t parent_id, const char *name, size_t name_length, uint16_t permissions, uint32_t uid, uint32_t gid, uint64_t now, uint64_t *create_id);
+
+int fs_lookup_child(const FsContext *fs, uint64_t parent_id, const char *name, size_t name_length, uint64_t *file_id);
+
+int fs_stat(const FsContext *fs, uint64_t file_id, FsInode *result);
+
+int fs_lookup_path(const FsContext *fs, const char *path, uint64_t *file_id);
+
+int fs_readdir(const FsContext *fs, uint64_t directory_id, size_t *cursor, FsDirEntry *result);
+
+int fs_mount(int fd, FsContext *fs);
+
+int fs_truncate_file(FsContext *fs, uint64_t file_id, uint64_t size, uint64_t now);
 
 #endif

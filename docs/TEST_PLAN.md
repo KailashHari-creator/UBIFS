@@ -2,11 +2,11 @@
 
 ## Objective
 
-Validate correctness, failure handling and persistence across the supported
-filesystem operations.
+Validate correctness, failure handling and persistence across the
+supported filesystem operations.
 
-The test suite must distinguish expected resource exhaustion, unsupported
-operations and actual corruption or implementation defects.
+The test suite must distinguish expected resource exhaustion,
+unsupported operations and actual corruption or implementation defects.
 
 ## Isolation
 
@@ -23,13 +23,17 @@ Random workloads record their seeds and operation sequences.
 |---|---|---|
 | Serialization | Integer boundaries, field widths, malformed values, endian checks | Exact encoding or defined rejection |
 | CRC | Known vectors, changed headers, changed payloads | Correct checksums and corruption detection |
-| Flash | Page/block boundaries, busy pages, erasure | Correct data and no adjacent modification |
+| Flash | Page/block boundaries, busy pages, all-0xFF programming, erasure | Correct data, no adjacent modification and no reprogramming without erase |
+| UBI mapping | Remount, scrub, relocation and metadata-bank rollover | Stable logical contents and valid recovered mapping |
+| NAND ECC | One bit, two bits in one chunk, errors across chunks | Correction/detection within documented SECDED capability |
+| Wear policy | Repeated hot-block erasure and cold-block relocation | Measured erase-count spread and preserved cold data |
+| Bad blocks | Mapped-block retirement, spare retirement, spare exhaustion | Correct relocation or defined failure without destroying committed data |
 | I/O retry | EINTR, short reads/writes, zero progress | Correct progress or defined error without hanging |
 | Namespace | Nested paths, repeated separators, dot components, invalid names | Correct lookup and rejection |
 | File data | Empty, binary, unaligned, multi-page, append, gaps | Match reference contents and size |
 | Truncation | Shrink, zero length, growth and rewriting | Correct retained prefix and zero-filled growth |
 | Metadata | Ownership, permissions, timestamps, link counts | Match supported operation semantics |
-| Capacity | Inode, mapping, snapshot and physical-page exhaustion | Defined failure and recoverable committed state |
+| Capacity | Inode, mapping, snapshot, logical-page and physical-spare exhaustion | Defined failure and recoverable committed state |
 | Index | Multiple tree levels, overwrites, insertions, truncation | Correct lookup and node reuse |
 | Recovery | Remounts and incomplete transactions | Complete committed state without mixed publication |
 | Corruption | CRC errors and semantically invalid records with valid CRC | Defined rejection or documented recovery |
@@ -52,11 +56,69 @@ Payload lengths and offsets include:
 - UINT32_MAX and UINT64_MAX where applicable
 - Arithmetic combinations that would overflow
 
-Index tests use fresh images containing files with 1, 4, 5, 16, 17, 64 and
-65 logical data pages.
+Index tests use fresh images containing files with 1, 4, 5, 16, 17, 64
+and 65 logical data pages.
 
 Each resource test distinguishes physical storage consumption from RAM
 table capacity.
+
+## Hardware regression procedure
+
+Build and run the dedicated test against a fresh, disposable NAND image:
+
+```bash
+mkdir -p bin
+
+gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g \
+    tools/mkfs_demo.c src/*.c -o bin/mkfs_demo
+
+gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g \
+    tests/test_ubi.c src/*.c -o bin/test_ubi
+
+hardware_dir=$(mktemp -d)
+./bin/mkfs_demo "$hardware_dir/hardware.img"
+./bin/test_ubi "$hardware_dir/hardware.img"
+```
+
+The test checks:
+
+- ECC correction and detection.
+- Rejection of a committed uncorrectable page.
+- Restored readability after reversing injected errors.
+- Scrubbing.
+- Bad-block retirement.
+- Wear leveling.
+- Metadata-bank rotation.
+- Snapshot preservation.
+- All-0xFF programming.
+- Spare exhaustion.
+
+It deliberately consumes all remaining spare blocks. Do not use its
+image for normal demonstrations.
+
+For sanitizer validation, rebuild the test with:
+
+```text
+-fsanitize=address,undefined -fno-omit-frame-pointer
+```
+
+Run the sanitizer build on a new image.
+
+Record sanitizer environment options and any unavailable facilities.
+
+Final coverage must also include:
+
+- Legacy flat images through the fallback path.
+- Mapping-generation corruption and interrupted metadata publication.
+- Relocation interruption before and after mapping publication.
+- Torn uncommitted NAND pages during mount, scrub and collection.
+- Backup/restore equality including OOB and mapping banks.
+- GC preserving readable contents, snapshots and source-image bytes.
+- Simulator wear-limit behavior, distinct from explicit bad-block injection.
+- Live FUSE access to a newly formatted mapped image.
+
+These additional cases are planned coverage, not implied by one passing
+`test_ubi` run.
 
 ## Reference-model testing
 
@@ -89,15 +151,19 @@ Include:
 - Torn commit records
 - Failure during final synchronization
 - Interruption during backup or compaction output construction
+- Interruption during replacement-block preparation and mapping publication
 
 Pre-commit interruption must not expose the incomplete transaction.
 
-A failed final synchronization may leave either the old or newly committed
-state. The recovered state must satisfy the documented transaction
-boundary.
+A failed final synchronization may leave either the old or newly
+committed state.
+
+The recovered state must satisfy the documented transaction boundary.
 
 Process termination tests are separate from simulated torn writes and
-I/O failures. They are not described as exhaustive physical power-cut tests.
+I/O failures.
+
+They are not described as exhaustive physical power-cut tests.
 
 ## Backup and collection invariants
 
@@ -110,6 +176,9 @@ I/O failures. They are not described as exhaustive physical power-cut tests.
 - Retained versions and snapshots remain readable.
 - Record identities are not reused after abandoned records are removed.
 - A clean image may legitimately reclaim zero pages.
+- Physical backup/restore includes raw OOB and mapping metadata.
+- GC may change destination physical mapping and wear counts while
+  preserving filesystem-visible state.
 
 ## Unsupported operations
 
@@ -143,5 +212,14 @@ operations.
 8. Documentation matches the submitted implementation.
 9. Remaining limitations are explicitly listed.
 
-This document defines planned evaluation. Completed results are recorded
-in RESULTS.md only after execution.
+This document defines planned evaluation.
+
+Completed results are recorded in RESULTS.md only after execution.
+
+## Expanded-scope gate
+
+Deletion, rename, links, retention-aware reclamation and write-back
+caching need separate tests after their implementation.
+
+Until then, report them as pending features or unsupported operations
+rather than passed functionality.

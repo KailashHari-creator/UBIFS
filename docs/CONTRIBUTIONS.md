@@ -5,7 +5,7 @@
 | Member | Student ID |
 |---|---|
 | Kailash H | 2024A8PS0700G |
-| Sarath C | [Sarath fill your ID here] |
+| Sarath C | [fill student ID] |
 
 ## Contribution record
 
@@ -15,6 +15,7 @@ Complete this table using the work actually performed.
 |---|---|---|---|
 | Requirements and reference study | [fill] | [fill] | [fill] |
 | Flash simulation | [fill] | [fill] | [fill] |
+| UBI mapping, NAND ECC and wear behavior | [fill] | [fill] | `src/ubi.c`, `tools/flashctl.c`, `tests/test_ubi.c`; add reviewed commit |
 | Record format and integrity | [fill] | [fill] | [fill] |
 | Namespace and file operations | [fill] | [fill] | [fill] |
 | Transactions and recovery | [fill] | [fill] | [fill] |
@@ -37,7 +38,7 @@ trade-offs.]
 
 ## Submission review
 
-Before submission, both members reviewed:
+Before submission, both members must complete and record their review of:
 
 - The documented feature scope
 - The build and execution instructions

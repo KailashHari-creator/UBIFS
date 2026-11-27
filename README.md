@@ -3,13 +3,13 @@
 A filesystem implemented in C11 over a simulated flash image, with a
 FUSE 3 interface for normal Linux file operations.
 
-**Team members**
+## Team
 
-- Kailash H — [2024A8PS0700G]
-- Sarath C — [Sarath fill ur ID here]
+- Kailash H — 2024A8PS0700G
+- Sarath C — [fill student ID]
 
-**Course:** Data Storage Technologies and Networks [CS F446]  
-**Faculty:** Dr. Biju K Raveendran 
+**Course:** Data Storage Technologies and Networks — CS F446  
+**Faculty:** Dr. Biju K Raveendran  
 **Institution:** BITS Pilani, K. K. Birla Goa Campus
 
 ## Project objective
@@ -18,11 +18,13 @@ Our objective is to understand and implement selected filesystem
 operations together with mechanisms motivated by flash storage and UBIFS.
 
 UBIFS stands for UBI File System. UBI stands for Unsorted Block Images.
+
 Our project uses a custom image format and simulates selected flash
 constraints over a regular file.
 
-Our implementation does not mount native Linux UBIFS images and does
-not implement the Linux UBI layer.
+Our implementation does not mount native Linux UBIFS images. We implement
+an educational UBI-style logical-to-physical mapping layer and NAND
+simulator using our own storage format.
 
 ## Implemented functionality
 
@@ -43,6 +45,11 @@ not implement the Linux UBI layer.
 - Fixed-size pages and eraseblocks.
 - Programming restricted to erased pages.
 - Whole-block erasure.
+- Persistent logical eraseblock (LEB) to physical eraseblock (PEB) mapping.
+- Spare blocks, bad-block retirement and block relocation.
+- Dynamic and static wear leveling with recorded erase counts.
+- Simulated per-page OOB storage and Hamming SECDED ECC.
+- Explicit bit-flip injection, scrubbing and hardware-state inspection.
 - Out-of-place record updates.
 - Explicit little-endian serialization.
 - Header and payload CRC32 validation.
@@ -61,18 +68,17 @@ not implement the Linux UBI layer.
 - Offline compaction preserving committed history.
 - Persistent ID watermarks after compaction.
 
-These additional features are features of our project; they should not
-be interpreted as claims about native UBIFS interfaces.
+These additional features belong to our project. They should not be
+interpreted as claims about native UBIFS interfaces.
 
 ## Requirements
 
 - Ubuntu/Linux
 - A C11 compiler
-- GNU Make
 - pkg-config
 - FUSE 3 development files
 - An accessible `/dev/fuse` for live mounting
-- Python 3 for the planned automated integration/stress tests
+- Python 3 for the planned automated integration and stress tests
 
 On Ubuntu:
 
@@ -86,24 +92,26 @@ sudo apt install build-essential pkg-config fuse3 libfuse3-dev python3
 From the repository root:
 
 ```bash
-make
+mkdir -p bin
+
+for tool in mkfs_demo fs_admin fs_maint index_dump flashctl; do
+    gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g \
+        "tools/$tool.c" src/*.c -o "bin/$tool" || exit 1
+done
+
+gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g \
+    tools/ubifs_mount.c src/*.c \
+    $(pkg-config --cflags --libs fuse3) -o bin/ubifs_mount
 ```
 
-Useful targets:
+All implementation modules, including `src/ubi.c`, must be linked.
 
-```bash
-make tools
-make fuse
-make test
-make sanitize
-make clean
-```
+The wildcard is appropriate because `src/` contains library modules.
+Standalone programs belong under `tools/` or `tests/`.
 
-Executables are generated in `bin/`, with intermediate files in
-`build/`.
+Build outputs go under `bin/`.
 
-`make clean` removes build products. It does not remove filesystem
-images stored under `work/`.
+Test procedures are documented in [TEST_PLAN.md](docs/TEST_PLAN.md).
 
 ## Create and mount an image
 
@@ -114,6 +122,9 @@ mkdir -p work/images mnt
 ```
 
 The formatter refuses to overwrite an existing image.
+
+New images use the NAND/UBI simulation described below. Existing 1 MiB
+flat images remain supported through the legacy storage path.
 
 The mount runs in the foreground. Use a second terminal for filesystem
 operations:
@@ -192,8 +203,13 @@ Backup and restore perform complete-image comparison. All three
 operations validate the resulting filesystem before publishing the
 destination.
 
-The collector relocates committed records and updates stored physical
-references. It reclaims abandoned or torn records while preserving all
+The collector relocates committed records and updates their stored
+logical page-slot references.
+
+UBI mapping independently translates logical slots to physical NAND
+pages.
+
+Collection reclaims abandoned or torn records while preserving all
 committed versions and snapshots.
 
 Zero reclaimed pages is expected when all occupied pages belong to
@@ -203,14 +219,22 @@ retained history.
 
 | Item | Value |
 |---|---:|
-| Raw image size | 1,048,576 bytes |
-| Page size | 4,096 bytes |
+| Logical volume size | 1,048,576 bytes |
+| New NAND image size, including OOB | 1,453,056 bytes |
+| Legacy flat image size | 1,048,576 bytes |
+| Logical page data area | 4,096 bytes |
+| Simulated OOB per physical page | 32 bytes |
+| Physical page including OOB | 4,128 bytes |
 | Common record header | 64 bytes |
 | Maximum data payload | 4,032 bytes |
 | Pages per eraseblock | 16 |
-| Eraseblock size | 65,536 bytes |
-| Eraseblocks | 16 |
-| Reserved blocks | First and last |
+| Logical eraseblock size | 65,536 bytes |
+| Physical eraseblock including OOB | 66,048 bytes |
+| Logical eraseblocks | 16 |
+| Physical eraseblocks | 22 |
+| UBI mapping-metadata blocks | 2 |
+| Initial spare physical blocks | 4 |
+| Reserved logical blocks | First and last |
 | Usable record pages | 224 |
 | Inode capacity | 32, including root |
 | Directory-entry capacity | 64 |
@@ -219,10 +243,43 @@ retained history.
 | Snapshot-name limit | 63 bytes |
 | File-name limit | 255 bytes |
 
+The 64-byte filesystem header is inside the 4,096-byte page data area.
+The NAND OOB bytes are separate simulator/controller metadata.
+
+Header and payload do not occupy separate filesystem pages.
+
 Metadata, index nodes, commit records and retained history consume usable
-pages. The raw image size is not the usable file-data capacity.
+logical pages. Physical image size is not usable file-data capacity.
 
 A resource limit can be reached before the physical image is full.
+
+## Hardware inspection and tests
+
+Unmount the image before using the hardware tool:
+
+```bash
+./bin/flashctl work/images/demo.img info
+./bin/flashctl work/images/demo.img scrub 1
+```
+
+`info` reports:
+
+- LEB-to-PEB mapping
+- Bad blocks
+- Spare blocks
+- Erase counts
+- Mapping generation
+
+`scrub` relocates a logical block and regenerates ECC for readable pages.
+
+The tool also supports explicit bad-block retirement, bit-flip injection
+and destructive block erasure.
+
+Run fault-injection tests only on disposable images. The hardware test
+deliberately exhausts its image's spare blocks.
+
+See [UBI_HARDWARE.md](docs/UBI_HARDWARE.md) for layout, commands, recovery
+behavior and simulator limitations.
 
 ## Repository organization
 
@@ -258,21 +315,40 @@ Generated files and runtime images are excluded from normal Git tracking.
 - Insertions can rewrite more nodes than an incremental tree algorithm.
 - History is retained without automatic pruning.
 - Collection is offline compaction, not background in-place flash GC.
-- There is no UBI mapping layer, wear leveling, ECC or bad-block handling.
+- UBI and NAND behavior are simulated; Linux MTD devices and native UBI
+  volume formats are not supported.
+- Mapping metadata uses two fixed physical blocks without bad-block
+  replacement.
+- ECC is SECDED per 512 bytes, not a modern NAND BCH/LDPC model.
+- Wear counts describe successfully persisted simulator state; exact wear
+  accounting across interrupted relocation is not guaranteed.
 - Compression was intentionally omitted.
+
+## Remaining implementation milestones
+
+The hardware batch does not implement the following planned additions:
+
+- Unlink, rmdir and rename.
+- Hard links, symbolic links and open-file lifetime after unlink.
+- Retention-aware reclamation of obsolete committed history.
+- Write-back caching with explicit synchronization and unmount flushing.
+
+These remain implementation work before final validation of that
+expanded scope.
 
 ## Evaluation
 
 See:
 
-- `docs/DESIGN.md`
-- `docs/TEST_PLAN.md`
-- `docs/RESULTS.md`
-- `docs/CONTRIBUTIONS.md`
-- `docs/evidence/README.md`
+- [Design](docs/DESIGN.md)
+- [UBI and hardware simulation](docs/UBI_HARDWARE.md)
+- [Test plan](docs/TEST_PLAN.md)
+- [Results](docs/RESULTS.md)
+- [Contributions](docs/CONTRIBUTIONS.md)
+- [Evidence](docs/evidence/README.md)
 
-The baseline tests and the comprehensive stress suite are reported
-separately. Test results identify the exact tested source revision.
+Development checks and final stress-suite results are reported
+separately. Test results identify the tested source revision.
 
 ## References
 

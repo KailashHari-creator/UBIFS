@@ -53,3 +53,13 @@ Recorded the tested source commit with:
 - GC results and an unchanged source-image hash.
 - Live FUSE commands using a newly formatted NAND image.
 
+
+
+
+## Extension evidence to capture
+
+- New tests/test_features.c output and tested source commit.
+- Buffered reads/stat before sync and persisted state after sync/remount.
+- FUSE hard links, symlinks, rename and open-file unlink behavior.
+- Pruning output, retained snapshot comparisons and unchanged source hashes.
+- Deferred-write failure and recovery results.

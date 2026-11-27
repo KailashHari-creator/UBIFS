@@ -45,3 +45,10 @@ Before submission, both members must complete and record their review of:
 - The recorded test results
 - The contribution table
 - The known limitations
+
+
+## Extension work to attribute
+
+Record the actual implementation/review responsibilities and commits for
+namespace transactions, hard/symbolic links, write-back caching, retention
+checkpoints and their tests. Do not infer attribution from this template.

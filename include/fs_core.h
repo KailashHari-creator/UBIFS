@@ -41,9 +41,11 @@ typedef struct FsSnapshot
     char name[FS_SNAPSHOT_NAME_MAX + 1];
 } FsSnapshot;
 
+struct FsWriteback;
 typedef struct FsContext
 {
     int fd;
+    struct FsWriteback *writeback;
     int recovery_required;
     int read_only;
     uint64_t last_transaction_id;
@@ -99,5 +101,21 @@ int fs_snapshot_create(FsContext *fs, const char *name, uint64_t now);
 int fs_open_snapshot(int fd, const char *name, FsContext *view);
 
 int fs_open_version(int fd, uint64_t file_id, uint64_t version, FsContext *view);
+
+
+int fs_set_writeback(FsContext *, int);
+int fs_device_sync(FsContext *);
+int fs_disk_stat(const FsContext *, uint64_t, FsInode *);
+int fs_disk_read(const FsContext *, uint64_t, uint64_t, unsigned char *, size_t, size_t *);
+int fs_commit_write(FsContext *, uint64_t, uint64_t, const unsigned char *, size_t, uint64_t, size_t *);
+int fs_commit_truncate(FsContext *, uint64_t, uint64_t, uint64_t);
+int fs_lookup_path_follow(const FsContext *, const char *, int, uint64_t *);
+int fs_readlink(const FsContext *, uint64_t, char *, size_t, size_t *);
+int fs_unlink(FsContext *, uint64_t, const char *, uint64_t);
+int fs_rmdir(FsContext *, uint64_t, const char *, uint64_t);
+int fs_link(FsContext *, uint64_t, uint64_t, const char *, uint64_t);
+int fs_symlink(FsContext *, uint64_t, const char *, const char *, uint32_t, uint32_t, uint64_t, uint64_t *);
+int fs_rename(FsContext *, uint64_t, const char *, uint64_t, const char *, uint64_t);
+int fs_checkpoint_export(const FsContext *, FsContext *, uint64_t, int);
 
 #endif

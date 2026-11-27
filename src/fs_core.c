@@ -374,7 +374,7 @@ int fs_find_data_entry (const FsContext *fs, uint64_t file_id, uint64_t file_ver
     return -1;
 }
 
-int fs_read_file (const FsContext *fs, uint64_t file_id, uint64_t file_offset, unsigned char* buffer, size_t length, size_t *bytes_read)
+int fs_disk_read (const FsContext *fs, uint64_t file_id, uint64_t file_offset, unsigned char* buffer, size_t length, size_t *bytes_read)
 {
     if (fs == NULL || bytes_read == NULL || (length != 0 && buffer == NULL)) 
     {
@@ -396,7 +396,7 @@ int fs_read_file (const FsContext *fs, uint64_t file_id, uint64_t file_offset, u
         errno = EISDIR;
         return -1;
     }
-    if (inode->type != FS_TYPE_REGULAR) 
+    if (inode->type != FS_TYPE_REGULAR && inode->type != FS_TYPE_SYMLINK)
     {
         errno = EINVAL;
         return -1;
@@ -525,7 +525,7 @@ int fs_raw_write_file(FsContext *fs, uint64_t file_id, uint64_t file_offset, con
         {
             old_length = (size_t)(old.size - start > FS_PAYLOAD_SIZE ? FS_PAYLOAD_SIZE : old.size - start);
             size_t read_count;
-            if (fs_read_file(fs, file_id, start, payload, old_length, &read_count) == -1)
+            if (fs_disk_read(fs, file_id, start, payload, old_length, &read_count) == -1)
             {
                 return -1;
             }
@@ -608,7 +608,7 @@ int fs_raw_write_file(FsContext *fs, uint64_t file_id, uint64_t file_offset, con
         if (old_length != 0) 
         {
             size_t read_count;
-            if (fs_read_file(fs, file_id, start, payload, old_length, &read_count) == -1)
+            if (fs_disk_read(fs, file_id, start, payload, old_length, &read_count) == -1)
             {
                 return -1;
             }
@@ -664,7 +664,7 @@ int fs_raw_write_file(FsContext *fs, uint64_t file_id, uint64_t file_offset, con
     *bytes_written = length;
     return 0;
 }
-int fs_sync(FsContext *fs)
+int fs_device_sync(FsContext *fs)
 {
     if (fs == NULL) {
         errno = EINVAL;
@@ -692,7 +692,7 @@ int fs_sync(FsContext *fs)
     return result;
 }
 
-int fs_stat(const FsContext *fs, uint64_t file_id, FsInode *result)
+int fs_disk_stat(const FsContext *fs, uint64_t file_id, FsInode *result)
 {
     if (fs == NULL || result == NULL) 
     {
@@ -705,103 +705,6 @@ int fs_stat(const FsContext *fs, uint64_t file_id, FsInode *result)
         return -1;
     }
     *result = fs->inodes[index].inode;
-    return 0;
-}
-int fs_lookup_path(const FsContext *fs, const char *path, uint64_t *file_id)
-{
-    if (fs == NULL || path == NULL || file_id == NULL || path[0] != '/') 
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    if (fs->dir_entry_count > FS_MAX_DIR_ENTRIES) 
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    uint64_t current = 1;
-    size_t index;
-    if (fs_find_inode(fs, current, &index) == -1)
-    {
-        return -1;
-    }
-    if (fs->inodes[index].inode.type != FS_TYPE_DIRECTORY) 
-    {
-        errno = EIO;
-        return -1;
-    }
-    const char *position = path + 1;
-    while (*position != '\0') 
-    {
-        while (*position == '/')
-        {
-            position++;
-        }
-        if (fs_find_inode(fs, current, &index) == -1)
-        {
-            return -1;
-        }
-        if (fs->inodes[index].inode.type != FS_TYPE_DIRECTORY) 
-        {
-            errno = ENOTDIR;
-            return -1;
-        }
-        if (*position == '\0')
-        {
-            break;
-        }
-        const char *name = position;
-        while (*position != '\0' && *position != '/')
-        {
-            position++;
-        }
-        size_t length = (size_t)(position - name);
-        if (length == 1 && name[0] == '.')
-        {
-            continue;
-        }
-        if (length == 2 && name[0] == '.' && name[1] == '.') 
-        {
-            if (current == 1)
-            {
-                continue;
-            }
-            uint64_t parent = 0;
-            size_t matches = 0;
-            for (size_t i = 0; i < fs->dir_entry_count; i++) 
-            {
-                if (fs->dir_entries[i].entry.target_id == current) 
-                {
-                    parent = fs->dir_entries[i].entry.parent_id;
-                    matches++;
-                }
-            }
-            if (matches != 1 || parent == 0 || parent == current) 
-            {
-                errno = EIO;
-                return -1;
-            }
-            if (fs_find_inode(fs, parent, &index) == -1) 
-            {
-                errno = EIO;
-                return -1;
-            }
-            if (fs->inodes[index].inode.type != FS_TYPE_DIRECTORY) 
-            {
-                errno = EIO;
-                return -1;
-            }
-            current = parent;
-            continue;
-        }
-        uint64_t child;
-        if (fs_lookup_child(fs, current, name, length, &child) == -1)
-        {
-            return -1;
-        }
-        current = child;
-    }
-    *file_id = current;
     return 0;
 }
 int fs_readdir(const FsContext *fs, uint64_t directory_id, size_t *cursor, FsDirEntry *result)

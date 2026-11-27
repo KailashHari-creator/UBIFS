@@ -215,7 +215,7 @@ int fs_index_prepare(FsContext *fs, const FsContext *previous, uint64_t transact
     size_t count = 0;
     for (size_t i = 0; i < fs->inode_count; i++) {
         const FsInode *inode = &fs->inodes[i].inode;
-        if (inode->type != FS_TYPE_REGULAR)
+        if (inode->type != FS_TYPE_REGULAR && inode->type != FS_TYPE_SYMLINK)
             continue;
         uint64_t pages = inode->size == 0 ? 0 :
                          1 + (inode->size - 1) / FS_PAYLOAD_SIZE;
@@ -313,7 +313,7 @@ int fs_index_accept_root(FsContext *fs, size_t record_slot)
     }
     for (size_t i = 0; i < fs->inode_count; i++) {
         const FsInode *inode = &fs->inodes[i].inode;
-        if (inode->type != FS_TYPE_REGULAR)
+        if (inode->type != FS_TYPE_REGULAR && inode->type != FS_TYPE_SYMLINK)
             continue;
         uint64_t pages = inode->size == 0 ? 0 :
                          1 + (inode->size - 1) / FS_PAYLOAD_SIZE;

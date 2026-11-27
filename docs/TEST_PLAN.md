@@ -218,8 +218,18 @@ Completed results are recorded in RESULTS.md only after execution.
 
 ## Expanded-scope gate
 
-Deletion, rename, links, retention-aware reclamation and write-back
-caching need separate tests after their implementation.
+The namespace, link, write-back and pruning extensions are implemented.
+Run tests/test_features.c against four freshly formatted images. It covers
+dirty-read/stat visibility, absence of page programming before flush,
+snapshot barriers, hard-link aliases, unlinked handles, symlinks, rename,
+directory link counts, remounts and cache-pressure flushing.
 
-Until then, report them as pending features or unsupported operations
-rather than passed functionality.
+Final evaluation must additionally cover deferred ENOSPC/I/O failures,
+process termination with dirty cache, O_SYNC/O_DSYNC, live FUSE commands,
+relative symlinks and loops, rename replacement/type errors, and pruning
+across multiple snapshots. Verify that discarded versions return ENOENT,
+retained views remain identical, IDs are not reused, and source hashes do
+not change. Test a retained checkpoint set that cannot fit in the volume.
+
+Passing the updater's regression tests is not a substitute for the final
+stress suite or live FUSE validation.

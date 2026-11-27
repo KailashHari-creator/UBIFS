@@ -237,8 +237,9 @@ Legacy flat 1 MiB images still use the direct-offset backend.
 New formatting creates mapped NAND images. Hardware inspection requires
 the mapped format.
 
-The current collector preserves all committed history. UBI remapping
-does not itself provide retention-aware filesystem garbage collection.
+The gc command preserves all committed history. The separate prune command
+retains current state and named snapshots using full checkpoints. UBI
+remapping remains independent of filesystem retention policy.
 
 ## Remaining limits
 
@@ -256,3 +257,7 @@ See [TEST_PLAN.md](TEST_PLAN.md) for regression commands and planned fault
 coverage.
 
 See [RESULTS.md](RESULTS.md) for recorded validation status.
+
+
+Filesystem data write-back is implemented above this layer in
+`fs_extensions.c`; the translation cache in `ubi.c` has a separate role.

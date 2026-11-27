@@ -71,6 +71,15 @@ simulator using our own storage format.
 These additional features belong to our project. They should not be
 interpreted as claims about native UBIFS interfaces.
 
+### Namespace and write-back additions
+
+- Atomic unlink, rmdir and rename, including destination replacement.
+- Hard links sharing inode identity, contents and link counts.
+- Symbolic links, readlink, relative targets and bounded link traversal.
+- Continued access through an open file handle after unlink.
+- Optional bounded filesystem data write-back, enabled for writable FUSE mounts.
+- Offline pruning retaining current state and every named snapshot.
+
 ## Requirements
 
 - Ubuntu/Linux
@@ -253,6 +262,19 @@ logical pages. Physical image size is not usable file-data capacity.
 
 A resource limit can be reached before the physical image is full.
 
+## Prune obsolete history
+
+With the source unmounted:
+
+```bash
+./bin/fs_maint prune work/images/demo.img work/images/pruned.img
+```
+
+This explicitly retains current state and all named snapshots, discarding
+other historical versions. It preserves inode IDs and checks retained views.
+The source is unchanged and an existing destination is never overwritten.
+Retained checkpoints must fit in the volume; otherwise pruning fails safely.
+
 ## Hardware inspection and tests
 
 Unmount the image before using the hardware tool:
@@ -301,40 +323,34 @@ Generated files and runtime images are excluded from normal Git tracking.
 
 ## Scope and limitations
 
-- The implementation provides a POSIX subset.
-- Deletion, rename, hard links, symbolic links, special files, xattrs,
-  chmod and chown are not implemented.
-- Access time is stored but is not currently persisted on every read.
-- `ctime` is metadata-change time, not creation time.
-- FUSE runs with one request thread and kernel permission checking.
-- Modifying operations commit synchronously.
-- Write-back caching is not implemented.
-- The persisted index covers file-data mappings.
-- Metadata and history recovery still scan and replay the journal.
-- Tree planning scans RAM mappings and reuses identical stored nodes.
-- Insertions can rewrite more nodes than an incremental tree algorithm.
-- History is retained without automatic pruning.
-- Collection is offline compaction, not background in-place flash GC.
-- UBI and NAND behavior are simulated; Linux MTD devices and native UBI
-  volume formats are not supported.
-- Mapping metadata uses two fixed physical blocks without bad-block
-  replacement.
-- ECC is SECDED per 512 bytes, not a modern NAND BCH/LDPC model.
-- Wear counts describe successfully persisted simulator state; exact wear
-  accounting across interrupted relocation is not guaranteed.
-- Compression was intentionally omitted.
+- This is a POSIX subset using our custom format, not native Linux UBIFS/UBI.
+- Special files, xattrs, chmod and chown are not implemented.
+- Compression is intentionally omitted.
+- Access time is not persisted on every read; ctime is metadata-change time.
+- FUSE uses one request thread and kernel permission checking.
+- Namespace operations and truncation commit synchronously.
+- Buffered data requires sync; close, namespace barriers, cache pressure and
+  graceful unmount also flush it. There is no periodic background flush thread.
+- The cache holds at most eight dirty files and 1 MiB of buffered file data.
+- Errors can be deferred to synchronization. Power loss can discard dirty RAM.
+- Transactions are atomic per operation/file flush, not across all dirty files.
+- Unlinked inode entries remain allocated until offline pruning.
+- RAM tables and the small volume impose fixed capacity limits.
+- The index covers file data; metadata/history recovery still scans the journal.
+- Tree planning can rewrite additional nodes when grouping changes.
+- GC and pruning are offline operations creating a separate image.
+- UBI/NAND behavior is simulated; mapping PEBs 0 and 1 are fixed and not retired.
+- ECC is SECDED per 512 bytes; exhaustive physical crash safety is not claimed.
+- Extended format-4 records require the updated reader. Older binaries cannot
+  interpret symlinks, deletion records or pruning checkpoints.
 
 ## Remaining implementation milestones
 
-The hardware batch does not implement the following planned additions:
+The previously planned namespace, linking, write-back and retention features
+are implemented. Final stress validation, FUSE integration evidence and any
+repairs identified by those tests remain before submission.
 
-- Unlink, rmdir and rename.
-- Hard links, symbolic links and open-file lifetime after unlink.
-- Retention-aware reclamation of obsolete committed history.
-- Write-back caching with explicit synchronization and unmount flushing.
-
-These remain implementation work before final validation of that
-expanded scope.
+See [FEATURES.md](docs/FEATURES.md) for the exact semantics and limitations.
 
 ## Evaluation
 

@@ -260,16 +260,137 @@ static int compact_image(int source, int destination, const FsContext *original,
     *garbage = occupied - count;
     return 0;
 }
+static int same_view(const FsContext *a, const FsContext *b)
+{
+    if (a->dir_entry_count != b->dir_entry_count)
+        return fail_image();
+    size_t linked = 0;
+    unsigned char x[FS_PAYLOAD_SIZE], y[FS_PAYLOAD_SIZE];
+    for (size_t i = 0; i < a->inode_count; i++) {
+        const FsInode *inode = &a->inodes[i].inode;
+        if (inode->link_count == 0)
+            continue;
+        linked++;
+        size_t index;
+        if (fs_find_inode(b, inode->file_id, &index) == -1 ||
+            memcmp(inode, &b->inodes[index].inode, sizeof(*inode)) != 0)
+            return fail_image();
+        if (inode->type == FS_TYPE_DIRECTORY)
+            continue;
+        for (uint64_t offset = 0; offset < inode->size;) {
+            size_t amount = (size_t)(inode->size - offset), nx, ny;
+            if (amount > sizeof(x))
+                amount = sizeof(x);
+            if (fs_disk_read(a, inode->file_id, offset, x, amount, &nx) == -1 ||
+                fs_disk_read(b, inode->file_id, offset, y, amount, &ny) == -1 ||
+                nx != amount || ny != amount || memcmp(x, y, amount) != 0)
+                return fail_image();
+            offset += amount;
+        }
+    }
+    if (linked != b->inode_count)
+        return fail_image();
+    for (size_t i = 0; i < a->dir_entry_count; i++) {
+        const FsDirEntry *entry = &a->dir_entries[i].entry;
+        size_t index;
+        if (fs_find_dir_entry(b, entry->parent_id, entry->name,
+             entry->name_length, &index) == -1 ||
+            b->dir_entries[index].entry.target_id != entry->target_id)
+            return fail_image();
+    }
+    return 0;
+}
+static int prune_image(int source, int destination, const FsContext *original,
+                         size_t *kept, size_t *garbage)
+{
+    int mapped = ubi_detect(source);
+    if (mapped == -1 || (mapped && copy_image(source, destination) == -1) ||
+        (!mapped && ftruncate(destination, FLASH_IMAGE_SIZE) == -1))
+        return -1;
+    for (size_t block = 0; block < FLASH_BLOCK_COUNT; block++)
+        if (flash_erase_block(destination, block) == -1)
+            return -1;
+    unsigned char page[FLASH_PAGE_SIZE];
+    for (size_t slot = 0; slot < FLASH_PAGE_COUNT; slot++) {
+        if (slot >= FLASH_PAGES_PER_BLOCK &&
+            slot < FLASH_PAGE_COUNT - FLASH_PAGES_PER_BLOCK)
+            continue;
+        if (flash_read_page(source, slot, page) == -1)
+            return -1;
+        if (slot == 0 && fs_encode_watermark(page, original->next_file_id,
+              original->next_page_id, original->next_transaction_id) == -1)
+            return -1;
+        size_t byte = 0;
+        while (byte < sizeof(page) && page[byte] == 0xFF)
+            byte++;
+        if (byte != sizeof(page) && flash_program_page(destination, slot, page) == -1)
+            return -1;
+    }
+    FsContext output = {0};
+    output.fd = destination;
+    output.next_file_id = original->next_file_id;
+    output.next_page_id = original->next_page_id;
+    if (fs_allocator_init_fresh(destination, &output.allocator) == -1)
+        return -1;
+    size_t order[FS_MAX_SNAPSHOTS];
+    for (size_t i = 0; i < original->snapshot_count; i++) {
+        size_t j = i;
+        while (j > 0 && original->snapshots[order[j - 1]].transaction_id >
+                       original->snapshots[i].transaction_id) {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = i;
+    }
+    uint64_t previous = 0;
+    for (size_t i = 0; i < original->snapshot_count; i++) {
+        const FsSnapshot *snapshot = &original->snapshots[order[i]];
+        if (snapshot->transaction_id == previous)
+            continue;
+        FsContext view;
+        if (fs_open_snapshot(source, snapshot->name, &view) == -1 ||
+            fs_checkpoint_export(&view, &output, view.last_transaction_id, 0) == -1)
+            return -1;
+        previous = snapshot->transaction_id;
+    }
+    if (fs_checkpoint_export(original, &output, original->last_transaction_id, 1) == -1)
+        return -1;
+    size_t occupied = 0;
+    *kept = 0;
+    for (size_t slot = FLASH_PAGES_PER_BLOCK;
+         slot < FLASH_PAGE_COUNT - FLASH_PAGES_PER_BLOCK; slot++) {
+        if (output.allocator.state[slot] != FS_PAGE_FREE)
+            (*kept)++;
+        if (original->allocator.state[slot] != FS_PAGE_FREE)
+            occupied++;
+    }
+    *garbage = occupied > *kept ? occupied - *kept : 0;
+    FsContext verified;
+    if (fs_mount(destination, &verified) == -1 || same_view(original, &verified) == -1 ||
+        verified.snapshot_count != original->snapshot_count)
+        return -1;
+    for (size_t i = 0; i < original->snapshot_count; i++) {
+        const FsSnapshot *snapshot = &original->snapshots[i];
+        FsContext before, after;
+        if (fs_open_snapshot(source, snapshot->name, &before) == -1 ||
+            fs_open_snapshot(destination, snapshot->name, &after) == -1 ||
+            same_view(&before, &after) == -1)
+            return -1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 4 ||
         (strcmp(argv[1], "backup") != 0 && strcmp(argv[1], "restore") != 0 &&
-         strcmp(argv[1], "gc") != 0)) {
-        fprintf(stderr, "Usage: %s <backup|restore|gc> <source-image> <new-image>\n",
+         strcmp(argv[1], "gc") != 0 && strcmp(argv[1], "prune") != 0)) {
+        fprintf(stderr, "Usage: %s <backup|restore|gc|prune> <source-image> <new-image>\n",
                 argv[0]);
         return 1;
     }
-    int collecting = strcmp(argv[1], "gc") == 0;
+    int pruning = strcmp(argv[1], "prune") == 0;
+    int collecting = pruning || strcmp(argv[1], "gc") == 0;
     int source = open(argv[2], O_RDONLY | O_CLOEXEC);
     if (source == -1) {
         perror("Opening source");
@@ -305,7 +426,8 @@ int main(int argc, char **argv)
     }
     temporary_created = 1;
     size_t kept = 0, garbage = 0;
-    int copied = collecting ?
+    int copied = pruning ?
+        prune_image(source, destination, &original, &kept, &garbage) : collecting ?
         compact_image(source, destination, &original, &kept, &garbage) :
         copy_image(source, destination);
     if (copied == -1 || sync_fd(destination) == -1 ||
@@ -317,11 +439,11 @@ int main(int argc, char **argv)
     if (fs_mount(destination, &verified) == -1 ||
         verified.last_transaction_id != original.last_transaction_id ||
         verified.next_file_id != original.next_file_id ||
-        verified.next_page_id != original.next_page_id ||
+        (!pruning && verified.next_page_id != original.next_page_id) ||
         verified.next_transaction_id != original.next_transaction_id ||
-        verified.inode_count != original.inode_count ||
+        (!pruning && verified.inode_count != original.inode_count) ||
         verified.dir_entry_count != original.dir_entry_count ||
-        verified.data_entry_count != original.data_entry_count ||
+        (!pruning && verified.data_entry_count != original.data_entry_count) ||
         verified.snapshot_count != original.snapshot_count) {
         fprintf(stderr, "Destination verification failed\n");
         goto cleanup;
@@ -346,8 +468,8 @@ int main(int argc, char **argv)
         goto cleanup;
     }
     if (collecting)
-        printf("GC: kept %zu committed records, reclaimed %zu garbage pages, "
-               "%zu free pages. Output: %s\n", kept, garbage,
+        printf("%s: kept %zu records, reclaimed %zu pages, "
+               "%zu free pages. Output: %s\n", pruning ? "Prune" : "GC", kept, garbage,
                (size_t)(FLASH_PAGE_COUNT - 2 * FLASH_PAGES_PER_BLOCK) - kept,
                argv[3]);
     else

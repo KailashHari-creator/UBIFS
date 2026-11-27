@@ -161,6 +161,9 @@ static int fs_record_shape_valid(uint16_t kind, uint32_t length)
             return length == FS_INDEX_NODE_ENCODED_SIZE;
         case RECORD_KIND_INDEX_ROOT:
             return length == FS_INDEX_ROOT_ENCODED_SIZE;
+        case RECORD_KIND_CHECKPOINT:
+            return length == 8;
+        case RECORD_KIND_SNAPSHOT_REF:
         case RECORD_KIND_SNAPSHOT:
             return length == FS_SNAPSHOT_ENCODED_SIZE;
         default:
@@ -257,7 +260,8 @@ int fs_decode_page_header (const unsigned char *source, PageHeader *header)
 static int fs_inode_valid(const FsInode *inode)
 {
     if (inode->file_id == 0 || inode->file_version == 0 ||
-        (inode->type != FS_TYPE_REGULAR && inode->type != FS_TYPE_DIRECTORY) ||
+        (inode->type != FS_TYPE_REGULAR && inode->type != FS_TYPE_DIRECTORY &&
+         inode->type != FS_TYPE_SYMLINK) ||
         (inode->permissions & ~07777U) != 0) {
         errno = EINVAL;
         return -1;
@@ -266,7 +270,7 @@ static int fs_inode_valid(const FsInode *inode)
 }
 static int fs_dir_entry_valid(const FsDirEntry *entry)
 {
-    if (entry->parent_id == 0 || entry->target_id == 0 ||
+    if (entry->parent_id == 0 ||
         entry->name_length == 0 || entry->name_length > FS_NAME_MAX) {
         errno = EINVAL;
         return -1;

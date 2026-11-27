@@ -54,14 +54,17 @@ static int demo_getattr(const char *path, struct stat *st,
 {
     uint64_t id;
     FsInode inode;
-    if (identify(path, fi, &id) == -1 || fs_stat(&mounted, id, &inode) == -1)
+    if ((fi != NULL && fi->fh != 0 ? identify(path, fi, &id) :
+         fs_lookup_path_follow(&mounted, path, 0, &id)) == -1 ||
+        fs_stat(&mounted, id, &inode) == -1)
         return -errno;
     if (inode.size > INT64_MAX)
         return -EOVERFLOW;
     memset(st, 0, sizeof(*st));
     st->st_ino = (ino_t)inode.file_id;
     st->st_mode = (mode_t)inode.permissions |
-                  (inode.type == FS_TYPE_DIRECTORY ? S_IFDIR : S_IFREG);
+                  (inode.type == FS_TYPE_DIRECTORY ? S_IFDIR :
+                   inode.type == FS_TYPE_SYMLINK ? S_IFLNK : S_IFREG);
     st->st_nlink = (nlink_t)inode.link_count;
     st->st_uid = (uid_t)inode.uid;
     st->st_gid = (gid_t)inode.gid;
@@ -191,6 +194,8 @@ static int demo_write(const char *path, const char *buffer, size_t size,
                       (const unsigned char *)buffer, size,
                       now_seconds(), &count) == -1)
         return -errno;
+    if (fi != NULL && (fi->flags & (O_SYNC | O_DSYNC)) && fs_sync(&mounted) == -1)
+        return -errno;
     return (int)count;
 }
 static int demo_truncate(const char *path, off_t size, struct fuse_file_info *fi)
@@ -240,8 +245,96 @@ static void *demo_init(struct fuse_conn_info *connection, struct fuse_config *co
     config->negative_timeout = 0;
     return &mounted;
 }
+static int demo_unlink(const char *path)
+{
+    uint64_t parent;
+    const char *name;
+    int result = split_parent(path, &parent, &name);
+    if (result)
+        return result;
+    return fs_unlink(&mounted, parent, name, now_seconds()) == -1 ? -errno : 0;
+}
+static int demo_rmdir(const char *path)
+{
+    uint64_t parent;
+    const char *name;
+    int result = split_parent(path, &parent, &name);
+    if (result)
+        return result;
+    return fs_rmdir(&mounted, parent, name, now_seconds()) == -1 ? -errno : 0;
+}
+static int demo_link(const char *from, const char *to)
+{
+    uint64_t id, parent;
+    const char *name;
+    if (fs_lookup_path_follow(&mounted, from, 0, &id) == -1)
+        return -errno;
+    int result = split_parent(to, &parent, &name);
+    if (result)
+        return result;
+    return fs_link(&mounted, id, parent, name, now_seconds()) == -1 ? -errno : 0;
+}
+static int demo_symlink(const char *target, const char *path)
+{
+    uint64_t parent, id;
+    const char *name;
+    int result = split_parent(path, &parent, &name);
+    if (result)
+        return result;
+    struct fuse_context *context = fuse_get_context();
+    return fs_symlink(&mounted, parent, name, target, context->uid,
+               context->gid, now_seconds(), &id) == -1 ? -errno : 0;
+}
+static int demo_readlink(const char *path, char *buffer, size_t size)
+{
+    if (size == 0)
+        return -EINVAL;
+    uint64_t id;
+    size_t length;
+    if (fs_lookup_path_follow(&mounted, path, 0, &id) == -1 ||
+        fs_readlink(&mounted, id, buffer, size - 1, &length) == -1)
+        return -errno;
+    buffer[length] = '\0';
+    return 0;
+}
+static int demo_rename(const char *from, const char *to, unsigned int flags)
+{
+    if (flags & ~1U)
+        return -EINVAL;
+    uint64_t from_parent, to_parent, id;
+    const char *from_name, *to_name;
+    int result = split_parent(from, &from_parent, &from_name);
+    if (result)
+        return result;
+    result = split_parent(to, &to_parent, &to_name);
+    if (result)
+        return result;
+    if (flags & 1U) {
+        if (fs_lookup_path_follow(&mounted, to, 0, &id) == 0)
+            return -EEXIST;
+        if (errno != ENOENT)
+            return -errno;
+    }
+    return fs_rename(&mounted, from_parent, from_name, to_parent,
+                     to_name, now_seconds()) == -1 ? -errno : 0;
+}
+static int demo_flush(const char *path, struct fuse_file_info *fi)
+{
+    (void)path;
+    (void)fi;
+    return fs_sync(&mounted) == -1 ? -errno : 0;
+}
+
 static const struct fuse_operations operations = {
     .init = demo_init,
+    .unlink = demo_unlink,
+    .rmdir = demo_rmdir,
+    .rename = demo_rename,
+    .link = demo_link,
+    .symlink = demo_symlink,
+    .readlink = demo_readlink,
+    .flush = demo_flush,
+    .release = demo_flush,
     .getattr = demo_getattr,
     .readdir = demo_readdir,
     .open = demo_open,
@@ -278,13 +371,18 @@ int main(int argc, char **argv)
         close(fd);
         return 1;
     }
+    if (!snapshot && fs_set_writeback(&mounted, 1) == -1) {
+        perror("Enabling filesystem write-back");
+        close(fd);
+        return 1;
+    }
     char *arguments[] = {
         argv[0], "-f", "-s", "-o",
         snapshot ? "default_permissions,ro" : "default_permissions",
         argv[2], NULL
     };
     int result = fuse_main(6, arguments, &operations, &mounted);
-    if (fs_sync(&mounted) == -1) {
+    if ((snapshot ? fs_sync(&mounted) : fs_set_writeback(&mounted, 0)) == -1) {
         perror("Syncing image");
         result = 1;
     }

@@ -11,6 +11,7 @@ Our filesystem is organized into the following modules.
 | `fs_alloc.c` | RAM allocation state for usable pages |
 | `fs_format.c` | Serialization, field validation, CRC32 and ID watermarks |
 | `fs_store.c` | Typed record storage, loading and append allocation |
+| `fs_extensions.c` | Bounded write-back, cached reads/stat and symlink-aware path traversal |
 | `fs_core.c` | Namespace operations, metadata, reads and operation preparation |
 | `fs_persist.c` | Commit publication, recovery, versions and snapshots |
 | `fs_index.c` | Persisted data-index construction, lookup and inspection |
@@ -288,8 +289,8 @@ index. They do not eliminate metadata journal scanning.
 
 ## 11. Versions and snapshots
 
-Opening a file version replays through the transaction that first
-established that inode version.
+Opening a file version replays through the first retained transaction
+representing that inode version. Pruned versions return ENOENT.
 
 A named snapshot records the previously committed filesystem state.
 Opening the snapshot replays through its target transaction.
@@ -333,8 +334,9 @@ logical volume through UBI before rewriting retained records.
 Destination mapping and erase counts can change. Source hardware state
 and source-image bytes remain unchanged.
 
-All committed history remains live under the current retention policy.
-Collection therefore does not reclaim old committed versions.
+The gc command retains all committed history and does not reclaim old
+committed versions. The separate prune command applies the retention policy
+documented in FEATURES.md.
 
 ## 13. Atomicity and concurrency
 
@@ -377,18 +379,34 @@ the model.
 
 Compression is intentionally omitted.
 
-The filesystem commits modifications synchronously and reconstructs
-metadata by journal scanning.
+The filesystem commits namespace changes synchronously and can buffer
+file-data writes. Recovery reconstructs metadata by journal scanning.
 
-## 15. Pending expanded scope
+## 15. Namespace, retention and write-back extensions
 
-The following remain planned:
+Namespace deletion/rename, hard and symbolic links, open-file unlink
+behavior, offline retention pruning and bounded data write-back are now
+implemented. Detailed behavior is documented in [FEATURES.md](FEATURES.md).
 
-- Namespace deletion and rename
-- Hard and symbolic links
-- Open-file lifetime after unlink
-- Retention-aware committed-history reclamation
-- Filesystem write-back caching
+The UBI translation cache remains separate from filesystem data write-back.
 
-The mapping cache in `ubi.c` caches translation metadata. It is not a
-dirty file-data write-back cache.
+
+
+## 16. Extended records
+
+Directory-entry target ID zero is a deletion tombstone. Inode link count zero
+marks an orphan whose records remain available until pruning. Symlinks use
+inode type 3 and ordinary data records containing the target text.
+
+Checkpoint record kind 0x060E has an eight-byte payload containing value 1.
+It begins a full-state checkpoint transaction and resets replay tables;
+checkpoint inode versions need not begin at 1. Snapshot-reference kind
+0x060F has the 88-byte snapshot layout and restores retained snapshot names.
+
+Pruning writes independent full checkpoints for distinct named-snapshot
+transactions, followed by current state and the snapshot registry. It retains
+transaction targets and inode identities while consuming fresh record IDs.
+Ordinary commits after a checkpoint continue incremental version validation.
+
+These additions extend the private format-4 reader. Older binaries are not
+compatible with records using the extensions.

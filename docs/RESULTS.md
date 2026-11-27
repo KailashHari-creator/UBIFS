@@ -168,3 +168,20 @@ The results apply to the tested revision and environment.
 
 They do not establish full POSIX compliance or exhaustive physical flash
 crash safety.
+
+
+## Namespace and write-back development validation
+
+The extension was developed against commit
+1ff67ad88194360b642eaca811f86254a3d9ba2c (UBIFS v1.1).
+
+Strict compilation and development regression checks covered existing
+encoding/create/write tests, new namespace/write-back tests, hardware tests,
+offline pruning, snapshot preservation, GC and backup/restore. The new core
+tests were also checked with AddressSanitizer and UndefinedBehaviorSanitizer;
+LeakSanitizer was disabled because of the development environment.
+
+Live FUSE execution remains to be recorded on Ubuntu/WSL. Final source
+commit, logs, workload counts and performance measurements remain pending.
+The one-run updater validates its temporary build before installing changes;
+its success does not establish exhaustive fault-injection coverage.

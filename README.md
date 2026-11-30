@@ -6,7 +6,7 @@ FUSE 3 interface for normal Linux file operations.
 ## Team
 
 - Kailash H — 2024A8PS0700G
-- Sarath C — [fill student ID]
+- Sarath C — 2023AAPS0228G
 
 **Course:** Data Storage Technologies and Networks — CS F446  
 **Faculty:** Dr. Biju K Raveendran  

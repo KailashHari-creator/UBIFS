@@ -5,50 +5,58 @@
 | Member | Student ID |
 |---|---|
 | Kailash H | 2024A8PS0700G |
-| Sarath C | [fill student ID] |
+| Sarath C | 2023AAPS0228G |
 
-## Contribution record
+## Kailash H — System design and implementation
 
-Complete this table using the work actually performed.
+- Designed the filesystem architecture and on-flash record format.
+- Implemented serialization, metadata structures and integrity checks.
+- Implemented filesystem operations, directory management, hard links
+  and symbolic links.
+- Implemented the simulated NAND/UBI layer, including flash programming
+  constraints, erase operations, logical-to-physical mapping, ECC,
+  bad-block handling and wear leveling.
+- Implemented transactional persistence, journal recovery and the
+  persisted wandering index.
+- Implemented write-back caching and synchronization.
+- Implemented version history, snapshots, backup, restore, garbage
+  collection and history pruning.
+- Implemented the FUSE interface, formatting and maintenance utilities.
+- Developed the initial automated test framework and the Python
+  filesystem observatory.
 
-| Area | Contribution | Member(s) | Supporting commits/files |
-|---|---|---|---|
-| Requirements and reference study | [fill] | [fill] | [fill] |
-| Flash simulation | [fill] | [fill] | [fill] |
-| UBI mapping, NAND ECC and wear behavior | [fill] | [fill] | `src/ubi.c`, `tools/flashctl.c`, `tests/test_ubi.c`; add reviewed commit |
-| Record format and integrity | [fill] | [fill] | [fill] |
-| Namespace and file operations | [fill] | [fill] | [fill] |
-| Transactions and recovery | [fill] | [fill] | [fill] |
-| Persisted index | [fill] | [fill] | [fill] |
-| Versions and snapshots | [fill] | [fill] | [fill] |
-| Backup and collection | [fill] | [fill] | [fill] |
-| FUSE integration | [fill] | [fill] | [fill] |
-| Testing and debugging | [fill] | [fill] | [fill] |
-| Documentation and presentation | [fill] | [fill] | [fill] |
+## Sarath C — Testing, verification and test-image preparation
 
-## Collaboration
+- Created and extended the test suite to test for all implemented features.
+- Executed the tests and checked observed outcomes against expected
+  filesystem behaviour.
+- Evaluated normal operations, boundary conditions, invalid operations
+  and simulated failure scenarios covered by the test suite.
+- Investigated test diagnostics and checked for regressions in the
+  tested functionality.
+- Created and initialized flash images for testing using the project's
+  formatting utilities.
+- Recorded the validation environment, test outcomes and limitations
+  in `docs/RESULTS.md`.
 
-[Describe how we divided work, reviewed changes and integrated the
-implementation. Identify jointly completed work where appropriate.]
+## Division of responsibility
 
-## Design decisions
+Kailash held primary responsibility for system architecture,
+implementation and demonstration tooling.
 
-[Record each member's involvement in important design decisions and
-trade-offs.]
+Sarath held primary responsibility for the final test-suite,
+test execution, verification, test-image preparation and results
+documentation.
 
-## Submission review
+Flash-image preparation refers to generating images using the
+implemented utilities; development of the formatter and simulated
+storage layer is included under implementation.
 
-Before submission, both members must complete and record their review of:
+## Validation scope
 
-- The documented feature scope
-- The build and execution instructions
-- The recorded test results
-- The contribution table
-- The known limitations
+The recorded results apply to the tested source revision, workloads
+and execution environment.
 
-
-## Extension work to attribute
-
-Record the actual implementation/review responsibilities and commits for
-namespace transactions, hard/symbolic links, write-back caching, retention
-checkpoints and their tests. Do not infer attribution from this template.
+Testing checks the implementation against specified expectations
+and simulated failure conditions. It does not establish the absence
+of every possible bug or certify behaviour on physical NAND hardware.

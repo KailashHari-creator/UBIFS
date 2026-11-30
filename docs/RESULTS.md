@@ -14,8 +14,7 @@ This document records actual logs from the test suite.
 |---|---|
 | Source commit | https://github.com/KailashHari-creator/UBIFS/commit/ac75ba5c07f8f828fa5693a24e454a1b3a878f27 |
 | Test date | 30-11-2026 |
-| Operating system | Ubuntu (WSL) |
-| WSL version, if applicable | 24.04 |
+| Operating system | Ubuntu 24.04 under WSL |
 | Compiler and version | gcc 13.3.0 |
 
 
@@ -121,3 +120,9 @@ These results cover the filesystem core and simulated NAND/UBI
 behaviour exercised by the recorded tests. They do not establish
 exhaustive correctness or physical NAND power-cut safety.
 
+## Final-run evidence
+
+- [Machine-readable test results](evidence/final-run/results.jsonl)
+- [Complete console output](evidence/final-run/console.log)
+
+Both files were captured from the same final test run.

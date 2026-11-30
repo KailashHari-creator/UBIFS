@@ -373,7 +373,7 @@ Then build the runner:
 mkdir -p bin
 
 gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g \
-    -DTEST_COMMIT="\"$(git rev-parse --short=12 HEAD)\"" \
+    -DTEST_COMMIT="\"$(git rev-parse --short=12 HEAD 2>/dev/null || printf 'source-zip')\"" \
     tests/fs_runner.c src/*.c \
     -Wl,--wrap=pread,--wrap=pwrite,--wrap=fsync \
     -o bin/fs_runner

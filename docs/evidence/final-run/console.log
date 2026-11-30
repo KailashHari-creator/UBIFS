@@ -1,0 +1,25 @@
+Revision: ac75ba5c07f8 | seed=20261128 | model operations=200
+Artifacts: work/fs-tests-s3sI49
+[PASS] FORMAT          0.01 ms  checks=285 free=221 inodes=1 maps=0 program=0
+[PASS] FLASH          43.52 ms  checks=293 free=221 inodes=1 maps=0 program=4
+[PASS] DATA          302.26 ms  checks=399 free=154 inodes=2 maps=41 program=67
+[PASS] NAMESPACE     307.85 ms  checks=321 free=153 inodes=6 maps=5 program=68
+[PASS] SYMLINK       169.55 ms  checks=329 free=180 inodes=6 maps=5 program=41
+[PASS] CACHE         132.74 ms  checks=311 free=198 inodes=2 maps=3 program=23
+[PASS] PRESSURE      411.16 ms  checks=412 free=122 inodes=10 maps=9 program=99
+[PASS] CACHE-BENCH   842.66 ms  checks=356 free=206 inodes=2 maps=2 program=190
+[PASS] INDEX          76.26 ms  checks=320 free=199 inodes=2 maps=10 program=22
+[PASS] INODES        829.16 ms  checks=928 free=66 inodes=32 maps=0 program=155
+[PASS] DIRENTS      5546.14 ms  checks=634 free=127 inodes=2 maps=0 program=320
+[PASS] MAPPINGS      308.24 ms  checks=612 free=112 inodes=2 maps=256 program=109
+[PASS] SNAPSHOTS     635.06 ms  checks=288 free=173 inodes=1 maps=0 program=48
+[PASS] VOLUME       1151.77 ms  checks=325 free=1 inodes=2 maps=43 program=220
+[PASS] HARDWARE     1927.72 ms  checks=366 free=211 inodes=2 maps=1 program=114
+[PASS] RETENTION    1384.54 ms  checks=338 free=206 inodes=2 maps=1 program=38
+[PASS] PRUNE-FULL   1203.69 ms  checks=611 free=108 inodes=2 maps=192 program=113
+[PASS] JOURNAL        92.11 ms  checks=291 free=204 inodes=2 maps=2 program=17
+[PASS] IO-RETRY       97.61 ms  checks=301 free=201 inodes=2 maps=3 program=20
+[PASS] IO-FAIL       666.22 ms  checks=412 free=216 inodes=2 maps=0 program=39
+[PASS] MODEL       14959.93 ms  checks=12937 free=195 inodes=7 maps=8 program=833
+PASS: 21 passed, 0 failed, 0 skipped; assertions=21069
+JSONL: artifacts/final-bMuGw0/results.jsonl

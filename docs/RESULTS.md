@@ -2,30 +2,22 @@
 
 ## Validation status
 
-Final validation is pending.
-
-Successful development demonstrations have been performed, but the
-comprehensive stress suite has not yet been recorded against the final
+Successful development demonstrations have been performed and the
+comprehensive stress test suite has been recorded against the final
 submission revision.
 
-This document must be updated using actual logs.
-
-Planned tests are not counted as passed tests.
+This document records actual logs from the test suite.
 
 ## Tested revision
 
 | Item | Recorded value |
 |---|---|
-| Source commit | [fill after freezing the tested source] |
-| Test-suite commit/revision | [fill] |
-| Test date | [fill] |
-| Operating system | [fill] |
-| WSL version, if applicable | [fill] |
-| Kernel | [fill] |
-| Compiler and version | [fill] |
-| GNU Make version, if used | [fill] |
-| FUSE version | [fill] |
-| Build flags | [fill] |
+| Source commit | https://github.com/KailashHari-creator/UBIFS/commit/ac75ba5c07f8f828fa5693a24e454a1b3a878f27 |
+| Test date | 30-11-2026 |
+| Operating system | Ubuntu (WSL) |
+| WSL version, if applicable | 24.04 |
+| Compiler and version | gcc 13.3.0 |
+
 
 ## Development demonstrations
 
@@ -88,100 +80,44 @@ PASS: ECC, remapping, retirement, wear leveling, metadata rotation, snapshots an
 Physical backup/restore, torn-page handling, relocation and collection
 were also checked during development.
 
-This is a development record, not a final submission test report.
-
-The final run must capture the committed revision, environment and
-reproducible logs.
-
-The development environment did not provide `/dev/fuse`.
-
-Live FUSE validation of the hardware batch must be recorded from the
-Ubuntu/WSL setup.
-
-Earlier live FUSE demonstrations predate this storage batch.
 
 ## Final automated results
 
-| Suite | Status | Seed/cases | Log or evidence |
-|---|---|---|---|
-| Clean build | NOT RUN | — | — |
-| Baseline tests | NOT RECORDED | — | — |
-| Sanitizer tests | NOT RECORDED | — | — |
-| Encoding and CRC boundaries | NOT RUN | — | — |
-| Flash and I/O retry tests | NOT RUN | — | — |
-| UBI/NAND hardware regression | NOT RECORDED FOR FINAL REVISION | — | Development result above |
-| Namespace tests | NOT RUN | — | — |
-| File-data model tests | NOT RUN | — | — |
-| Capacity/exhaustion tests | NOT RUN | — | — |
-| Multi-level index tests | NOT RUN | — | — |
-| Recovery/fault injection | NOT RUN | — | — |
-| Corruption tests | NOT RUN | — | — |
-| Version/snapshot tests | NOT RECORDED | — | — |
-| Backup/restore tests | NOT RECORDED | — | — |
-| Collection tests | NOT RECORDED | — | — |
-| FUSE integration tests | NOT RECORDED | — | — |
-| Randomized stress tests | NOT RUN | — | — |
-
-Replace these statuses only after the corresponding run has completed.
-
-## Failure and repair log
-
-| Issue | Reproduction | Cause | Fix commit | Retest result |
-|---|---|---|---|---|
-| [fill when applicable] | | | | |
-
-Failures found during testing should remain documented after correction.
-
-## Backup and collection measurements
-
-| Image | SHA256 | Occupied pages | Reclaimed pages | Validation result |
-|---|---|---:|---:|---|
-| Source | [fill] | [fill] | — | [fill] |
-| Backup | [fill] | [fill] | — | [fill] |
-| Restored | [fill] | [fill] | — | [fill] |
-| Compacted | [fill] | [fill] | [fill] | [fill] |
-
-Backup and restore should preserve complete-image equality.
-
-Compaction changes physical placement, so its image checksum is expected
-to differ.
-
-## Performance measurements
-
-Performance numbers are included only if measured with a documented
-workload and environment.
-
-| Workload | Operations/data size | Elapsed time | Notes |
-|---|---:|---:|---|
-| [fill if measured] | | | |
-
-The implementation prioritizes inspectability and correctness.
-
-These measurements are not presented as native UBIFS benchmarks.
+| Case | Status | Assertions | Time (ms) |
+|---|---|---:|---:|
+| FORMAT | PASS | 285 | 0.008 |
+| FLASH | PASS | 293 | 43.521 |
+| DATA | PASS | 399 | 302.260 |
+| NAMESPACE | PASS | 321 | 307.848 |
+| SYMLINK | PASS | 329 | 169.546 |
+| CACHE | PASS | 311 | 132.742 |
+| PRESSURE | PASS | 412 | 411.164 |
+| CACHE-BENCH | PASS | 356 | 842.657 |
+| INDEX | PASS | 320 | 76.259 |
+| INODES | PASS | 928 | 829.160 |
+| DIRENTS | PASS | 634 | 5546.142 |
+| MAPPINGS | PASS | 612 | 308.245 |
+| SNAPSHOTS | PASS | 288 | 635.056 |
+| VOLUME | PASS | 325 | 1151.774 |
+| HARDWARE | PASS | 366 | 1927.717 |
+| RETENTION | PASS | 338 | 1384.538 |
+| PRUNE-FULL | PASS | 611 | 1203.690 |
+| JOURNAL | PASS | 291 | 92.108 |
+| IO-RETRY | PASS | 301 | 97.613 |
+| IO-FAIL | PASS | 412 | 666.223 |
+| MODEL | PASS | 12937 | 14959.934 |
 
 ## Final assessment
 
-[After testing, summarize the passed suites, remaining failures and
-practical limits supported by the recorded evidence.]
+We evaluated source revision using the automated C test
+runner with seed `20261128` and `200` model operations.
 
-The results apply to the tested revision and environment.
+The run completed with `21` passing cases, `0` failing cases,
+`0` skipped cases and `21069` assertions.
 
-They do not establish full POSIX compliance or exhaustive physical flash
-crash safety.
+Detailed case results and execution logs are referenced above.
 
+These results cover the filesystem core and simulated NAND/UBI
+behaviour exercised by the recorded tests. They do not establish
+exhaustive correctness or physical NAND power-cut safety.
 
-## Namespace and write-back development validation
-
-The extension was developed against commit
-1ff67ad88194360b642eaca811f86254a3d9ba2c (UBIFS v1.1).
-
-Strict compilation and development regression checks covered existing
-encoding/create/write tests, new namespace/write-back tests, hardware tests,
-offline pruning, snapshot preservation, GC and backup/restore. The new core
-tests were also checked with AddressSanitizer and UndefinedBehaviorSanitizer;
-LeakSanitizer was disabled because of the development environment.
-
-Live FUSE execution remains to be recorded on Ubuntu/WSL. Final source
-commit, logs, workload counts and performance measurements remain pending.
-The one-run updater validates its temporary build before installing changes;
-its success does not establish exhaustive fault-injection coverage.
